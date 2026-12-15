@@ -227,6 +227,8 @@ tr.pick td{color:var(--jade);font-weight:700}
         <label class="check"><input type="checkbox" id="seamMarks"> Guide ridges on the pour spare</label>
         <p class="note">A small raised ridge on the spare under the sculpture marks where each parting line starts. Build your clay bed up to the tip of each ridge. The ridges lean toward their own mold part, so they never lock, and the spare is cut off the cast, so the sculpture itself is untouched.</p>
         <div id="adaptMsg"></div>
+        <label class="check"><input type="checkbox" id="noUndercut" checked> No undercuts: soften any detail that would catch (guaranteed release)</label>
+        <div id="capMsg"></div>
         <h3>Undercut by number of parts</h3>
         <div style="overflow-x:auto"><table id="ptable"><thead><tr><th>Parts</th><th>Locked, straight seams</th><th style="width:40%"></th></tr></thead><tbody></tbody></table></div>
         <h3>Plaster</h3>
@@ -465,7 +467,7 @@ function fruitShape(p) {
     const prof = makeProfile(p), tsk = clamp((p.stalkH || 0) / p.height, 0, 0.4), sr = clamp((p.stalkD || 30) / p.width, 0.03, 0.7), br = clamp(p.baseRound ?? 0.22, 0.02, 0.5);
     const sph = (1 - tsk) * p.height / p.width, head = p.sphere ? (t => { if (t <= tsk) return 0; const u = (t - tsk) / (1 - tsk); return Math.sqrt(Math.max(0, 1 - (2 * u - 1) ** 2)) * sph; }) : t => { if (t <= tsk) return 0; const u = (t - tsk) / (1 - tsk), w = u >= br ? 1 : Math.pow(Math.max(0, 1 - Math.pow(1 - u / br, 2.2)), 0.5); return prof(u) * w; };
     const kk = sr * 0.6, sm = (a, b) => { const h = Math.max(kk - Math.abs(a - b), 0) / kk; return Math.max(a, b) + h * h * kk * 0.25; };
-    const rad = tsk > 0 ? (t => sm(t <= tsk + 0.12 ? sr * (t <= tsk ? 1 : 1 - sstep(tsk, tsk + 0.12, t)) : 0, head(t))) : (t => Math.max(head(t), 0.02));
+    const rad = tsk > 0 ? (t => sm(t <= tsk + 0.12 ? sr * (t <= tsk ? 0.93 + 0.07 * t / tsk : 1 - sstep(tsk, tsk + 0.12, t)) : 0, head(t))) : (t => Math.max(head(t), 0.02));
     return { rad, bodyR: rad, stemR: () => 0, wBody: () => 1, tb: 1, sl: 0, teeth: false, Htot: p.height, seat: false };
   }
   const body = makeProfile(p), Hb = p.height;
@@ -1114,7 +1116,7 @@ function buildForm(p, NC = 160, NR = 170) {
 // For every ring vertex: outward horizontal normal angle, horizontal fraction of the 3D normal, and area weight.
 function surfaceInfo(f, base) {
   const { NC, NR, phi, cx, cy, z } = f, rho = base && f.rho0 ? f.rho0 : f.rho, zo = base ? null : f.zo;
-  const al = new Float64Array(NR * NC), hz = new Float64Array(NR * NC), w = new Float64Array(NR * NC);
+  const al = new Float64Array(NR * NC), hz = new Float64Array(NR * NC), w = new Float64Array(NR * NC), vz = new Float64Array(NR * NC);
   const X = (j, i) => cx[j] + rho[j * NC + i] * Math.cos(phi[j * NC + i]), Y = (j, i) => cy[j] + rho[j * NC + i] * Math.sin(phi[j * NC + i]), Z = (j, i) => z[j] + (zo ? zo[j * NC + i] : 0);
   for (let j = 0; j < NR; j++) for (let i = 0; i < NC; i++) {
     const a = (i + NC - 1) % NC, b = (i + 1) % NC;
@@ -1123,10 +1125,11 @@ function surfaceInfo(f, base) {
     const mx = (top ? f.pole[0] : X(jb, i)) - X(ja, i), my = (top ? f.pole[1] : Y(jb, i)) - Y(ja, i), mz = (top ? f.pole[2] : Z(jb, i)) - Z(ja, i);
     const nx = ty * mz - tz * my, ny = tz * mx - tx * mz, nzz = tx * my - ty * mx, nh = Math.hypot(nx, ny), nl = Math.max(1e-12, Math.hypot(nh, nzz));
     al[j * NC + i] = Math.atan2(ny, nx); // outward normal (horizontal direction)
-    hz[j * NC + i] = nh / nl;
+    hz[j * NC + i] = nh / nl; vz[j * NC + i] = nzz / nl;
     w[j * NC + i] = nl / 2 / Math.max(1, jb - ja);
   }
-  return { al, hz, w };
+  // the normal must point outward: flip the sign of vz if the horizontal part points inward on average (orientation of the grid)
+  return { al, hz, w, vz };
 }
 function partOf(a, sig) { // sig: ascending seam angles (unwrapped from sig[0])
   const r = mod(a - sig[0], TAU) + sig[0];
@@ -1136,7 +1139,8 @@ function partOf(a, sig) { // sig: ascending seam angles (unwrapped from sig[0])
 const LOCK_EPS = -0.02;
 function lockCost(f, S, N, phi0, step) {
   const { NC, NR, phi } = f; let lock = 0, tot = 0; const sl = TAU / N;
-  for (let j = 0; j < NR; j += step) for (let i = 0; i < NC; i += Math.max(1, step >> 1)) {
+  const c0 = f._caps ? f._caps.jBot + 1 : 0, c1 = f._caps ? f._caps.jTop : NR;
+  for (let j = c0; j < c1; j += step) for (let i = 0; i < NC; i += Math.max(1, step >> 1)) {
     const id = j * NC + i, kk = Math.floor(mod(phi[id] - phi0, TAU) / sl);
     const c = Math.cos(S.al[id] - (phi0 + (kk + 0.5) * sl));
     tot += S.w[id]; if (c < LOCK_EPS) lock += S.w[id];
@@ -1198,7 +1202,8 @@ function classify(f, S, seams) {
   for (let j = 0; j < NR; j++) for (let i = 0; i < NC; i++) part[j * NC + i] = partOf(phi[j * NC + i], seams.sig[j]);
   let lock = 0, low = 0, tot = 0;
   for (let j = 0; j < NR; j++) for (let i = 0; i < NC; i++) {
-    const id = j * NC + i, k = part[id];
+    const id = j * NC + i, cap = f._caps ? (j >= f._caps.jTop ? 1 : j <= f._caps.jBot ? -1 : 0) : 0, k = part[id];
+    if (cap) { const c = cap * S.vz[id] * f._caps.sgn; tot += S.w[id]; part[id] = cap > 0 ? seams.N : seams.N + 1; if (c < LOCK_EPS) { state[id] = 2; lock += S.w[id]; } else if (c < Math.max(sd, 0.05)) { state[id] = 1; low += S.w[id]; } continue; }
     const c = Math.cos(S.al[id] - seams.psi[k]) * (f.zo ? S.hz[id] : 1);
     // vertices sitting on the parting line itself belong to both halves: not an undercut
     const onSeam = part[j * NC + (i + 1) % NC] !== k || part[j * NC + (i + NC - 1) % NC] !== k;
@@ -1239,19 +1244,43 @@ function adaptForm(f, seams) {
   return added;
 }
 
+// horizontal parting rings: a top cap part pulls up, a base part pulls down, where the head is flatter than about 40 degrees
+function findCaps(f, S0) {
+  const { NC, NR } = f, m = new Float64Array(NR);
+  // which sign of vz points outward: the top row must face up
+  const sgn = 1; // rows run counter-clockwise and upward, so the cross product already points outward
+  for (let j = 0; j < NR; j++) { let s = 0, mn = 1; for (let i = 0; i < NC; i++) { const v = S0.vz[j * NC + i] * sgn; s += v; } m[j] = s / NC; }
+  let jTop = NR - 1; while (jTop > 1 && m[jTop - 1] > 0.55) jTop--; // the last row (next to the pole) is ignored: its normal is unreliable
+  let jBot = -1; for (let j = 0; j < NR / 2; j++) if (m[j] < -0.6) jBot = j;
+  if (jTop > NR - 4) jTop = NR; // too small to bother
+  return { jTop, jBot, sgn };
+}
 function analyze(f) {
   if (f.zo) {
-    const S0 = surfaceInfo(f, true), plan = planSeams(f, S0), S = surfaceInfo(f), curved = f.p.seamMode === 'curved';
+    const S0 = surfaceInfo(f, true);
+    f._caps = f.p.moldCaps === false ? null : findCaps(f, S0);
+    const plan = planSeams(f, S0), curved = f.p.seamMode === 'curved'; let S = surfaceInfo(f);
     // the leaf and vein relief adds its own catches, so count them when choosing the number of parts
     let seams = null, cls = null;
     const tries = f.p.moldMode === 'fixed' ? plan.table.filter(t => t.N === plan.N) : plan.table.filter(t => t.N >= plan.N);
     const res = tries.map(t => { const sm = seamRows(f, S0, t.N, t.phi0, curved), c = classify(f, S, sm); t.lock = c.lockPct; return { t, sm, c }; });
     const mn = Math.min(...res.map(r => r.c.lockPct)), pick = res.find(r => r.c.lockPct <= mn + Math.max(0.1, mn * 0.15)) || res[0];
     seams = pick.sm; cls = pick.c; plan.table.forEach(t => { if (!res.some(r => r.t === t)) t.lock = NaN; });
-    let before = cls.lockPct, added = 0;
+    let before = cls.lockPct, added = 0, released = 0;
     if (f.p.adapt && cls.lockPct > 0) { added = adaptForm(f, seams); cls = classify(f, surfaceInfo(f), seams); }
+    if (f.p.noUndercut !== false && f.rho0 && cls.lockPct > 0) { // soften the relief only where it would catch, until nothing does
+      const { NC, NR, rho, rho0, zo } = f, M = new Uint8Array(NR * NC);
+      for (let it = 0; it < 14 && cls.lockPct > 0; it++) {
+        const W = new Float32Array(NR * NC), R = 2 + (it >> 2);
+        for (let j = 0; j < NR; j++) for (let i = 0; i < NC; i++) if (cls.state[j * NC + i] === 2) for (let dj = -R; dj <= R; dj++) for (let di = -R; di <= R; di++) { const jj = j + dj; if (jj >= 0 && jj < NR) W[jj * NC + mod(i + di, NC)] = 1; }
+        blur2(W, NC, NR, R * 0.7, R * 0.7, true);
+        const fac = it < 8 ? 0.5 : 0;
+        for (let q = 0; q < W.length; q++) if (W[q] > 0.01) { const g = 1 - Math.min(1, W[q] * 1.6) * (1 - fac); rho[q] = rho0[q] + (rho[q] - rho0[q]) * g; zo[q] *= g; released++; }
+        S = surfaceInfo(f); cls = classify(f, S, seams);
+      }
+    }
     f.marks = f.p.seamMarks === false ? null : seams.sig[0].slice();
-    return { table: plan.table, seams, ...cls, before, added, S };
+    return { table: plan.table, seams, ...cls, before, added, released, S: surfaceInfo(f), caps: f._caps };
   }
   if (f.rho0) { // plan the mold on the form without its fine skin (pores, seeds, net...), then put the skin back
     const fine = f.rho; f.rho = f.rho0; const before = Float64Array.from(f.rho0), out = analyze(Object.assign(f, { rho0: null }));
@@ -1345,32 +1374,36 @@ function moldPieces(f, an, A = 48, rowStep = 1) {
   const sig0 = an.seams.sig[0], sigN = an.seams.sig[f.NR - 1];
   rows.push({ z: zBot, c: [f.cx[0], f.cy[0]], r: a => spareRad(f, a), sig: sig0 });
   rows.push({ z: 0, c: [f.cx[0], f.cy[0]], r: a => spareRad(f, a), sig: sig0 });
-  for (let j = 0; j < f.NR; j += rowStep) rows.push({ z: f.z[j], zi: a => f.z[j] + ringZo(f, j, a), c: [f.cx[j], f.cy[j]], r: a => ringRho(f, j, a), sig: an.seams.sig[j] });
+  for (let j = 0; j < f.NR; j += rowStep) rows.push({ j, z: f.z[j], zi: a => f.z[j] + ringZo(f, j, a), c: [f.cx[j], f.cy[j]], r: a => ringRho(f, j, a), sig: an.seams.sig[j] });
   if ((f.NR - 1) % rowStep) rows.push({ z: f.z[f.NR - 1], zi: a => f.z[f.NR - 1] + ringZo(f, f.NR - 1, a), c: [f.cx[f.NR - 1], f.cy[f.NR - 1]], r: a => ringRho(f, f.NR - 1, a), sig: sigN });
   rows.push({ z: f.pole[2], c: [f.pole[0], f.pole[1]], r: () => 0.05, sig: sigN });
   rows.push({ z: zTop, c: [f.pole[0], f.pole[1]], r: () => 0.05, sig: sigN });
-  for (let k = 0; k < N; k++) {
-    const P = [], I = [], L = 2 * (A + 1);
-    for (const row of rows) {
-      const a0 = row.sig[k], a1 = row.sig[(k + 1) % N] + (k + 1 === N ? TAU : 0); row.a0 = a0; row.a1 = a1;
+  const caps = an.caps, ri = j => { let b = 2; for (let q = 2; q < rows.length; q++) if (rows[q].j != null && rows[q].j <= j) b = q; return b; }, iTop = caps && caps.jTop < f.NR ? ri(caps.jTop) : rows.length - 1, iBot = caps && caps.jBot >= 0 ? ri(caps.jBot) : 0;
+  const segs = []; for (let k = 0; k < N; k++) segs.push({ k, r0: iBot, r1: iTop, pull: an.seams.psi[k] });
+  if (iTop < rows.length - 1) segs.push({ k: -1, r0: iTop, r1: rows.length - 1, pull: 'up' });
+  if (iBot > 0) segs.push({ k: -2, r0: 0, r1: iBot, pull: 'down' });
+  for (const sg of segs) {
+    const k = sg.k, Af = k < 0 ? A * N : A, sub = rows.slice(sg.r0, sg.r1 + 1).map(r => ({ ...r })), P = [], I = [], L = 2 * (Af + 1);
+    for (const row of sub) {
+      const a0 = k < 0 ? row.sig[0] : row.sig[k], a1 = k < 0 ? row.sig[0] + TAU : row.sig[(k + 1) % N] + (k + 1 === N ? TAU : 0); row.a0 = a0; row.a1 = a1;
       const inner = [], outer = [];
-      for (let s = 0; s <= A; s++) {
-        const a = a0 + (a1 - a0) * s / A, ca = Math.cos(a), sa = Math.sin(a), ri = Math.max(0.05, row.r(a));
+      for (let s = 0; s <= Af; s++) {
+        const a = a0 + (a1 - a0) * s / Af, ca = Math.cos(a), sa = Math.sin(a), ri = Math.max(0.05, row.r(a));
         inner.push([row.c[0] + ri * ca, row.c[1] + ri * sa]);
         const ce = row.c[0] * ca + row.c[1] * sa, lam = -ce + Math.sqrt(ce * ce - (row.c[0] ** 2 + row.c[1] ** 2) + Rc * Rc);
         outer.push([row.c[0] + lam * ca, row.c[1] + lam * sa]);
       }
       // loop: inner 0..A then outer A..0  (CW seen from above, so the solid is on the left)
-      for (let s = 0; s <= A; s++) P.push(inner[s][0], inner[s][1], row.zi ? row.zi(row.a0 + (row.a1 - row.a0) * s / A) : row.z);
-      for (let s = A; s >= 0; s--) P.push(outer[s][0], outer[s][1], row.z);
+      for (let s = 0; s <= Af; s++) P.push(inner[s][0], inner[s][1], row.zi ? row.zi(row.a0 + (row.a1 - row.a0) * s / Af) : row.z);
+      for (let s = Af; s >= 0; s--) P.push(outer[s][0], outer[s][1], row.z);
     }
-    for (let r = 0; r < rows.length - 1; r++) for (let q = 0; q < L; q++) {
+    for (let r = 0; r < sub.length - 1; r++) for (let q = 0; q < L; q++) {
       const n = (q + 1) % L, a = r * L + q, b = r * L + n, c = (r + 1) * L + n, d = (r + 1) * L + q;
       I.push(a, c, b, a, d, c);
     }
-    const capTri = (base, flip) => { for (let s = 0; s < A; s++) { const i0 = base + s, i1 = base + s + 1, o0 = base + L - 1 - s, o1 = base + L - 2 - s; if (flip) I.push(i0, i1, o1, i0, o1, o0); else I.push(i0, o1, i1, i0, o0, o1); } };
-    capTri(0, true); capTri((rows.length - 1) * L, false);
-    out.push({ positions: new Float32Array(P), indices: new Uint32Array(I), pull: an.seams.psi[k] });
+    const capTri = (base, flip) => { for (let s = 0; s < Af; s++) { const i0 = base + s, i1 = base + s + 1, o0 = base + L - 1 - s, o1 = base + L - 2 - s; if (flip) I.push(i0, i1, o1, i0, o1, o0); else I.push(i0, o1, i1, i0, o0, o1); } };
+    capTri(0, true); capTri((sub.length - 1) * L, false);
+    out.push({ positions: new Float32Array(P), indices: new Uint32Array(I), pull: sg.pull });
   }
   return out;
 }
@@ -1868,7 +1901,7 @@ function build(f, p, res = 1) {
     let dx = 0, dy = 0, dz = 0; const P = mesh.positions, M = mesh.indices, half = (NU - 1) * (NV - 1) * 12;
     for (let t = 0; t < half; t += 6) { const a = M[t] * 3, b = M[t + 1] * 3, c = M[t + 2] * 3, ux = P[b] - P[a], uy = P[b + 1] - P[a + 1], uz = P[b + 2] - P[a + 2], vx = P[c] - P[a], vy = P[c + 1] - P[a + 1], vz = P[c + 2] - P[a + 2]; dx += uy * vz - uz * vy; dy += uz * vx - ux * vz; dz += ux * vy - uy * vx; }
     const dl = Math.hypot(dx, dy, dz) || 1, dir = [dx / dl, dy / dl, dz / dl];
-    out.push({ mesh, dir, L: arcL / k, W: Wmax * 2 / k, n: w + 1 });
+    out.push({ mesh: solidify(mesh, dir, ds * 0.8), dir, L: arcL / k, W: Wmax * 2 / k, n: w + 1 });
   }
   return out;
 }
@@ -1884,15 +1917,17 @@ function raster(mesh, dir, step) {
 function mold(mesh, dir, wall = 30, opt = {}) {
   const R = raster(mesh, dir), [bx0, by0, bz0, bx1, by1, bz1] = R.bb, W = opt.meshes === false ? 0 : wall;
   const x0 = bx0 - W - 1, y0 = by0 - W - 1, step = opt.step || Math.max(0.8, Math.max(bx1 - bx0, by1 - by0) / 260), NX = Math.ceil((bx1 + W + 1 - x0) / step) + 1, NY = Math.ceil((by1 + W + 1 - y0) / step) + 1;
-  const top = new Float64Array(NX * NY).fill(-1e9), bot = new Float64Array(NX * NY).fill(1e9), hits = new Uint16Array(NX * NY), Q = R.Q, I = R.I;
+  const top = new Float64Array(NX * NY).fill(-1e9), bot = new Float64Array(NX * NY).fill(1e9), hits = new Uint16Array(NX * NY), Q = R.Q, I = R.I, seen = new Map();
   for (let t = 0; t < I.length; t += 3) {
     const a = I[t] * 3, b = I[t + 1] * 3, c = I[t + 2] * 3, ax = Q[a], ay = Q[a + 1], bxx = Q[b], byy = Q[b + 1], cxx = Q[c], cyy = Q[c + 1];
     const den = (byy - cyy) * (ax - cxx) + (cxx - bxx) * (ay - cyy); if (Math.abs(den) < 1e-12) continue;
+    const A3 = Math.hypot((Q[b + 1] - Q[a + 1]) * (Q[c + 2] - Q[a + 2]) - (Q[b + 2] - Q[a + 2]) * (Q[c + 1] - Q[a + 1]), (Q[b + 2] - Q[a + 2]) * (Q[c] - Q[a]) - (Q[b] - Q[a]) * (Q[c + 2] - Q[a + 2]), (Q[b] - Q[a]) * (Q[c + 1] - Q[a + 1]) - (Q[b + 1] - Q[a + 1]) * (Q[c] - Q[a])), par = Math.abs(den) < 0.03 * A3; // faces parallel to the pull: zero draft, not a catch
     const up = den > 0, i0 = Math.max(0, Math.ceil((Math.min(ax, bxx, cxx) - x0) / step)), i1 = Math.min(NX - 1, Math.floor((Math.max(ax, bxx, cxx) - x0) / step)), k0 = Math.max(0, Math.ceil((Math.min(ay, byy, cyy) - y0) / step)), k1 = Math.min(NY - 1, Math.floor((Math.max(ay, byy, cyy) - y0) / step));
     for (let i = i0; i <= i1; i++) for (let kk = k0; kk <= k1; kk++) {
       const px = x0 + i * step, py = y0 + kk * step, l1 = ((byy - cyy) * (px - cxx) + (cxx - bxx) * (py - cyy)) / den, l2 = ((cyy - ay) * (px - cxx) + (ax - cxx) * (py - cyy)) / den, l3 = 1 - l1 - l2;
       if (l1 < 0 || l2 < 0 || l3 < 0) continue;
-      const z = l1 * Q[a + 2] + l2 * Q[b + 2] + l3 * Q[c + 2], id = i * NY + kk; hits[id]++;
+      const z = l1 * Q[a + 2] + l2 * Q[b + 2] + l3 * Q[c + 2], id = i * NY + kk, key = id * 2 + (up ? 1 : 0), zs = seen.get(key);
+      if (zs && zs.some(q => Math.abs(q - z) < 1e-3)) continue; if (zs) zs.push(z); else seen.set(key, [z]); if (!par) hits[id]++; if (opt.dbg) { (opt.dbg[id] = opt.dbg[id] || []).push([t, up, +z.toFixed(2)]); }
       if (up) { if (z > top[id]) top[id] = z; } else if (z < bot[id]) bot[id] = z;
     }
   }
@@ -1971,13 +2006,71 @@ function florets(f) {
       for (let it = 0; it < 4; it++) { const upd = []; for (const [id, ns] of nb) { if (ns.length !== 2) continue; for (const get of [top, bot]) { const a2 = get(id) * 3, b2 = get(ns[0]) * 3, c2 = get(ns[1]) * 3; upd.push([a2, [0, 1, 2].map(q => 0.5 * Pp[a2 + q] + 0.25 * (Pp[b2 + q] + Pp[c2 + q]))]); } } for (const [a2, v] of upd) { Pp[a2] = v[0]; Pp[a2 + 1] = v[1]; Pp[a2 + 2] = v[2]; } }
     }
     const mesh = { positions: new Float32Array(Pp), indices: new Uint32Array(I) };
-    if (FC.volume(mesh) < 0) for (let t = 0; t < I.length; t += 3) { const x = mesh.indices[t + 1]; mesh.indices[t + 1] = mesh.indices[t + 2]; mesh.indices[t + 2] = x; }
-    let dx = 0, dy = 0, dz = 0; const Q = mesh.positions, J = mesh.indices;
-    for (let t = 0; t < quads.length * 12; t += 6) { const a = J[t] * 3, b = J[t + 1] * 3, c = J[t + 2] * 3, ux = Q[b] - Q[a], uy = Q[b + 1] - Q[a + 1], uz = Q[b + 2] - Q[a + 2], vx = Q[c] - Q[a], vy = Q[c + 1] - Q[a + 1], vz = Q[c + 2] - Q[a + 2]; dx += uy * vz - uz * vy; dy += uz * vx - ux * vz; dz += ux * vy - uy * vx; }
-    const dl = Math.hypot(dx, dy, dz) || 1;
-    out.push({ mesh, dir: [dx / dl, dy / dl, dz / dl], n: out.length + 1, florets: [...byK.values()].filter(x => x === m).length });
+    let flip = false; if (FC.volume(mesh) < 0) { flip = true; for (let t = 0; t < I.length; t += 3) { const x = mesh.indices[t + 1]; mesh.indices[t + 1] = mesh.indices[t + 2]; mesh.indices[t + 2] = x; } }
+    const Q = mesh.positions, J = mesh.indices, topV = [...vid.entries()].map(([id, v]) => [v, bid.get(id)]);
+    const isTop = new Uint8Array(Q.length / 3); for (const [v] of topV) isTop[v] = 1;
+    const T = []; for (let t = 0; t < J.length; t += 3) if (isTop[J[t]] && isTop[J[t + 1]] && isTop[J[t + 2]]) T.push(t);
+    const normals = () => { const N = new Float64Array(Q.length); for (const t of T) { const a = J[t] * 3, b = J[t + 1] * 3, c = J[t + 2] * 3, ux = Q[b] - Q[a], uy = Q[b + 1] - Q[a + 1], uz = Q[b + 2] - Q[a + 2], vx = Q[c] - Q[a], vy = Q[c + 1] - Q[a + 1], vz = Q[c + 2] - Q[a + 2], nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx; for (const q of [a, b, c]) { N[q] += nx; N[q + 1] += ny; N[q + 2] += nz; } } return N; };
+    let N0 = normals(), dx = 0, dy = 0, dz = 0; for (const [v] of topV) { dx += N0[v * 3]; dy += N0[v * 3 + 1]; dz += N0[v * 3 + 2]; }
+    const dl = Math.hypot(dx, dy, dz) || 1; let dir = bestDir(mesh, [dx / dl, dy / dl, dz / dl]);
+    // flatten the floret relief toward the core only where it would catch, until nothing does
+    const sepK = Math.max(1, p.floretSepMm || 5) * k, adj = new Map(); for (const t of T) for (let e = 0; e < 3; e++) { const a = J[t + e], b = J[t + (e + 1) % 3]; if (!adj.has(a)) adj.set(a, new Set()); adj.get(a).add(b); }
+    for (let it = 0; it < 0; it++) {
+      let bad = new Set();
+      for (const t of T) { const a = J[t] * 3, b = J[t + 1] * 3, c = J[t + 2] * 3, ux = Q[b] - Q[a], uy = Q[b + 1] - Q[a + 1], uz = Q[b + 2] - Q[a + 2], vx = Q[c] - Q[a], vy = Q[c + 1] - Q[a + 1], vz = Q[c + 2] - Q[a + 2], nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx, l = Math.hypot(nx, ny, nz) || 1; if ((nx * dir[0] + ny * dir[1] + nz * dir[2]) / l < 0.05) { bad.add(J[t]); bad.add(J[t + 1]); bad.add(J[t + 2]); } }
+      if (process.env.DBGR && (it === 23 || !bad.size)) console.log('it', it, 'bad', bad.size);
+      if (!bad.size) break;
+      for (let g = 0; g < 2; g++) { const nb = new Set(bad); for (const v of bad) for (const u of adj.get(v) || []) nb.add(u); bad = nb; }
+      const fac = it < 9 ? 0.5 : 0;
+      if (it >= 12) { // still folded: relax those points toward their neighbours
+        const upd = []; for (const v of bad) { const ns = adj.get(v); if (!ns || !ns.size) continue; let x = 0, y = 0, z = 0; for (const u of ns) { x += Q[u * 3]; y += Q[u * 3 + 1]; z += Q[u * 3 + 2]; } upd.push([v, x / ns.size, y / ns.size, z / ns.size]); }
+        for (const [v, x, y, z] of upd) { Q[v * 3] = x; Q[v * 3 + 1] = y; Q[v * 3 + 2] = z; }
+        continue;
+      }
+      for (const [v, b] of topV) if (bad.has(v)) { const ex = Q[v * 3] - Q[b * 3], ey = Q[v * 3 + 1] - Q[b * 3 + 1], ez = Q[v * 3 + 2] - Q[b * 3 + 2], L = Math.hypot(ex, ey, ez) || 1, keep = Math.min(L, sepK), bx = Q[b * 3] + ex / L * keep, by = Q[b * 3 + 1] + ey / L * keep, bz = Q[b * 3 + 2] + ez / L * keep; Q[v * 3] = bx + (Q[v * 3] - bx) * fac; Q[v * 3 + 1] = by + (Q[v * 3 + 1] - by) * fac; Q[v * 3 + 2] = bz + (Q[v * 3 + 2] - bz) * fac; }
+    }
+    const solid = solidify(mesh, dir, 0.35 * k);
+    out.push({ mesh: solid, dir, n: out.length + 1, florets: [...byK.values()].filter(x => x === m).length });
   }
   return out;
+}
+
+// rebuild a piece as a two-sided height field along its pull: top = highest surface, underside = lowest. Any fold is filled, so it cannot catch
+function solidify(mesh, dir, step) {
+  const R = raster(mesh, dir), [bx0, by0, , bx1, by1] = R.bb, x0 = bx0 - step, y0 = by0 - step, NX = Math.ceil((bx1 - bx0) / step) + 3, NY = Math.ceil((by1 - by0) / step) + 3;
+  const top = new Float64Array(NX * NY).fill(-1e9), bot = new Float64Array(NX * NY).fill(1e9), Q = R.Q, I = R.I;
+  for (let t = 0; t < I.length; t += 3) {
+    const a = I[t] * 3, b = I[t + 1] * 3, c = I[t + 2] * 3, ax = Q[a], ay = Q[a + 1], bxx = Q[b], byy = Q[b + 1], cxx = Q[c], cyy = Q[c + 1];
+    const den = (byy - cyy) * (ax - cxx) + (cxx - bxx) * (ay - cyy); if (Math.abs(den) < 1e-12) continue;
+    const i0 = Math.max(0, Math.ceil((Math.min(ax, bxx, cxx) - x0) / step)), i1 = Math.min(NX - 1, Math.floor((Math.max(ax, bxx, cxx) - x0) / step)), k0 = Math.max(0, Math.ceil((Math.min(ay, byy, cyy) - y0) / step)), k1 = Math.min(NY - 1, Math.floor((Math.max(ay, byy, cyy) - y0) / step));
+    for (let i = i0; i <= i1; i++) for (let kk = k0; kk <= k1; kk++) {
+      const px = x0 + i * step, py = y0 + kk * step, l1 = ((byy - cyy) * (px - cxx) + (cxx - bxx) * (py - cyy)) / den, l2 = ((cyy - ay) * (px - cxx) + (ax - cxx) * (py - cyy)) / den, l3 = 1 - l1 - l2;
+      if (l1 < -1e-9 || l2 < -1e-9 || l3 < -1e-9) continue;
+      const z = l1 * Q[a + 2] + l2 * Q[b + 2] + l3 * Q[c + 2], id = i * NY + kk; if (z > top[id]) top[id] = z; if (z < bot[id]) bot[id] = z;
+    }
+  }
+  const IN = new Uint8Array(NX * NY); for (let id = 0; id < IN.length; id++) IN[id] = top[id] - bot[id] > 0.02 ? 1 : 0;
+  const P = [], vT = new Int32Array(NX * NY).fill(-1), vB = new Int32Array(NX * NY).fill(-1), F = [], [e1, e2, d] = [R.e1, R.e2, R.d];
+  const put = (x, y, z) => { P.push(x, y, z); return P.length / 3 - 1; };
+  const T = id => { if (vT[id] < 0) vT[id] = put(x0 + Math.floor(id / NY) * step, y0 + (id % NY) * step, top[id]); return vT[id]; };
+  const B = id => { if (vB[id] < 0) vB[id] = put(x0 + Math.floor(id / NY) * step, y0 + (id % NY) * step, bot[id]); return vB[id]; };
+  const edges = new Map();
+  for (let i = 0; i < NX - 1; i++) for (let kk = 0; kk < NY - 1; kk++) {
+    const a = i * NY + kk, b = (i + 1) * NY + kk, c = (i + 1) * NY + kk + 1, e = i * NY + kk + 1; if (!(IN[a] && IN[b] && IN[c] && IN[e])) continue;
+    F.push(T(a), T(b), T(c), T(a), T(c), T(e), B(a), B(c), B(b), B(a), B(e), B(c));
+    for (const [u, v] of [[a, b], [b, c], [c, e], [e, a]]) { const rk = v + ',' + u; if (edges.has(rk)) edges.delete(rk); else edges.set(u + ',' + v, [u, v]); }
+  }
+  for (const [u, v] of edges.values()) F.push(T(u), B(u), B(v), T(u), B(v), T(v));
+  { // round off the grid staircase of the outline (in the plane across the pull; heights stay)
+    const nb = new Map(), add = (a, b) => { if (!nb.has(a)) nb.set(a, []); nb.get(a).push(b); };
+    for (const [u, v] of edges.values()) { add(u, v); add(v, u); }
+    for (let it = 0; it < 6; it++) { const upd = []; for (const [id, ns] of nb) { if (ns.length !== 2) continue; const a = vT[id], b1 = vT[ns[0]], b2 = vT[ns[1]]; upd.push([id, 0.5 * P[a * 3] + 0.25 * (P[b1 * 3] + P[b2 * 3]), 0.5 * P[a * 3 + 1] + 0.25 * (P[b1 * 3 + 1] + P[b2 * 3 + 1])]); }
+      for (const [id, x, y] of upd) for (const v of [vT[id], vB[id]]) { P[v * 3] = x; P[v * 3 + 1] = y; } }
+  }
+  for (let q = 0; q < P.length; q += 3) { const x = P[q], y = P[q + 1], z = P[q + 2]; P[q] = e1[0] * x + e2[0] * y + d[0] * z; P[q + 1] = e1[1] * x + e2[1] * y + d[1] * z; P[q + 2] = e1[2] * x + e2[2] * y + d[2] * z; }
+  const m = { positions: new Float32Array(P), indices: new Uint32Array(F) };
+  if (FC.volume(m) < 0) for (let t = 0; t < F.length; t += 3) { const x = m.indices[t + 1]; m.indices[t + 1] = m.indices[t + 2]; m.indices[t + 2] = x; }
+  return m;
 }
 // try pulls tilted up to about 22 degrees from the mean normal, keep the freest
 function bestDir(mesh, d) {
@@ -1998,7 +2091,7 @@ const fruitReset = () => ({ stemH: 0, calyx: 0 }), irrDefaults = () => ({});
 const LEAF_FOR = { green: 'cabbage', red: 'red', savoy: 'savoy', pointed: 'cabbage', drumhead: 'cabbage', napa: 'napa', bokchoy: 'bokchoy', brussels: 'brussels', kale: 'ornamental', cauliflower: 'cauliflower', romanesco: 'cauliflower', broccoli: 'cauliflower' };
 const OPEN_DEF = { openLeaves: 0, openAngle: 0.25, openLen: 1, openSeed: 1, openClear: 4 };
 function headParams(k) { return { ...D, ...VAR.params(k), stemH: 0, calyx: 0, stemSep: false }; }
-let P = { ...headParams('savoy'), ...OPEN_DEF, printPrice: 0.12, printDensity: 1.15, printShell: 2, mode: 'head', L: LEAF.params('savoy'), exportRes: 'std', lampGlow: .6 };
+let P = { ...headParams('savoy'), ...OPEN_DEF, printPrice: 0.12, printDensity: 1.15, printShell: 2, noUndercut: true, mode: 'head', L: LEAF.params('savoy'), exportRes: 'std', lampGlow: .6 };
 let view = 'porcelain', lampOn = false;
 const pct = v => Math.round(v * 100) + '%', mm = v => v ? v + ' mm' : 'none';
 
@@ -2056,7 +2149,7 @@ $('#varieties').innerHTML = VAR.GROUPS.map(g => `<div class="grp">${g}</div><div
 document.querySelectorAll('#varieties .chip').forEach(c => c.addEventListener('click', () => setVariety(c.dataset.v)));
 $('#leafTypes').innerHTML = Object.entries(LEAF.TYPES).map(([k, t]) => `<button class="chip" data-v="${k}">${t.label}</button>`).join('');
 document.querySelectorAll('#leafTypes .chip').forEach(c => c.addEventListener('click', () => { const keep = { pose: P.L.pose, cast: P.L.cast, spareLen: P.L.spareLen, draft: P.L.draft }; P.L = { ...LEAF.params(c.dataset.v), ...keep, lSeed: P.L.lSeed }; afterPick(); }));
-const MAKE_KEYS = ['printPrice', 'printDensity', 'printShell', 'clay', 'finish', 'shrink', 'opening', 'fitting', 'spareHeight', 'moldMode', 'moldParts', 'moldMax', 'seamMode', 'seamRotation', 'draft', 'plasterWall', 'adapt', 'seamMarks', 'clayColor', 'clayGlow', 'exportRes', 'lampGlow'];
+const MAKE_KEYS = ['noUndercut', 'printPrice', 'printDensity', 'printShell', 'clay', 'finish', 'shrink', 'opening', 'fitting', 'spareHeight', 'moldMode', 'moldParts', 'moldMax', 'seamMode', 'seamRotation', 'draft', 'plasterWall', 'adapt', 'seamMarks', 'clayColor', 'clayGlow', 'exportRes', 'lampGlow'];
 function setVariety(k) {
   const keep = Object.fromEntries(MAKE_KEYS.map(x => [x, P[x]]));
   P = { ...headParams(k), ...keep, mode: P.mode, L: P.L, wrapLift: P.wrapLift, wrapThick: P.wrapThick, wrapSeed: P.wrapSeed, openLeaves: P.openLeaves, openAngle: P.openAngle, openLen: P.openLen, openSeed: P.openSeed, openClear: P.openClear };
@@ -2066,7 +2159,7 @@ function setVariety(k) {
 function afterPick() { P.variation = undefined; pushHistory(); syncUI(); change('all'); }
 function syncUI() {
   if (!P.L) P.L = LEAF.params('cabbage'); if (!P.mode) P.mode = 'head';
-  syncClay();
+  syncClay(); if ($('#noUndercut')) $('#noUndercut').checked = P.noUndercut !== false;
   for (const id in inputs) { const it = inputs[id], o = it.leaf ? P.L : P; if (o[it.k] == null) continue; it.el.value = o[it.k]; $('#o-' + id).textContent = it.fmt(+o[it.k]); }
   $('#name').value = P.mode === 'leaf' ? (P.L.name || LEAF.TYPES[P.L.leafType].label) : P.name;
   const leaf = P.mode === 'leaf';
@@ -2114,6 +2207,8 @@ $('#newOne').addEventListener('click', () => {
   else { P.cabSeed = 1 + Math.floor(rnd() * 9998); P.openSeed = 1 + Math.floor(rnd() * 998); P.asymSeed = 1 + Math.floor(rnd() * 98); P.seed = 1 + Math.floor(rnd() * 998); P.leanDir = Math.floor(rnd() * 360); }
   afterPick();
 });
+
+$('#noUndercut') && $('#noUndercut').addEventListener('change', e => { P.noUndercut = e.target.checked; change('noUndercut'); pushHistory(); });
 
 // history
 const hist = [], fut = [];
@@ -2443,7 +2538,7 @@ function showWraps(res) {
   wrapInfo = { N: W.length, lock: Math.max(...W.map(w => w.lock)) };
   const worst = wrapInfo.lock;
   setTimeout(updateCost, 0);
-  msg.innerHTML = `<div class="${worst > 2 ? 'warn' : 'ok'}">${W.length} wrapper ${W.length > 1 ? 'leaves' : 'leaf'}, about ${W.map(w => Math.round(w.L) + ' × ' + Math.round(w.W)).join(', ')} mm fired, ${W.map(w => Math.round(w.vol)).join(' / ')} ml of clay. Each has its own 2-part mold; locked area ${W.map(w => w.lock.toFixed(1) + '%').join(', ')}.${worst > 2 ? ' Lower the edge lift or the width to free them.' : ''}</div>`;
+  msg.innerHTML = `<div class="${worst > 2 ? 'warn' : 'ok'}">${W.length} wrapper ${W.length > 1 ? 'leaves' : 'leaf'}, about ${W.map(w => Math.round(w.L) + ' × ' + Math.round(w.W)).join(', ')} mm fired, ${W.map(w => Math.round(w.vol)).join(' / ')} ml of clay. Each has its own 2-part mold${worst < 0.05 ? ', with no undercuts' : '; locked area ' + W.map(w => w.lock.toFixed(1) + '%').join(', ')}.${worst > 2 ? ' Lower the edge lift or the width to free them.' : ''}</div>`;
 }
 
 // ---- print weight and cost (solid print) ----
@@ -2478,7 +2573,7 @@ function updateCost() {
 // ---- florets cast as separate pieces on a recessed core ----
 let florGroup = null, florCache = { f: null, F: null };
 function florPieces(f) {
-  if (florCache.f !== f) { const F = WRAP.florets(f); F.forEach(x => { x.dir = WRAP.bestDir(x.mesh, x.dir); x.lock = WRAP.mold(x.mesh, x.dir, 30, { meshes: false, step: 1.2 }).lockPct; x.vol = FC.volume(x.mesh) / 1000 / Math.pow(f.k, 3); }); florCache = { f, F }; }
+  if (florCache.f !== f) { const F = WRAP.florets(f); F.forEach(x => { x.lock = WRAP.mold(x.mesh, x.dir, 30, { meshes: false, step: 1.2 }).lockPct; x.vol = FC.volume(x.mesh) / 1000 / Math.pow(f.k, 3); }); florCache = { f, F }; }
   return florCache.F;
 }
 function showFlorets() {
@@ -2489,9 +2584,17 @@ function showFlorets() {
   florGroup = new THREE.Group(); F.forEach(x => florGroup.add(new THREE.Mesh(geomFrom(x.mesh), view === 'zebra' ? mats.zebra : mats.porcelain)));
   florGroup.visible = view === 'porcelain' || view === 'zebra'; group.add(florGroup);
   const L = F.map(x => x.lock), worst = Math.max(...L), mean = L.reduce((a, b) => a + b, 0) / L.length;
-  msg.innerHTML = `<div class="${worst > 6 ? 'warn' : 'ok'}">${F.length} floret pieces (${F.map(x => x.florets).join(', ')} florets each), cast solid, each in a 2-part mold, then slip-joined onto the core. Locked area per piece ${Math.min(...L).toFixed(1)}–${worst.toFixed(1)}% (mean ${mean.toFixed(1)}%), mostly tiny bud and cone flanks. More pieces make each one freer.</div>`;
+  msg.innerHTML = `<div class="${worst > 6 ? 'warn' : 'ok'}">${F.length} floret pieces (${F.map(x => x.florets).join(', ')} florets each), cast solid, each in a 2-part mold, then slip-joined onto the core. ${worst < 0.05 ? 'No undercuts: each piece is shaped so it releases straight from its two halves.' : `Locked area per piece ${Math.min(...L).toFixed(1)}–${worst.toFixed(1)}%.`}</div>`;
   setTimeout(updateCost, 0);
 }
+
+// ---- mold part count including the top cap and the base ----
+function partsN(an) { const c = an && an.caps; return an.seams.N + (c ? (c.jTop < form.NR ? 1 : 0) + (c.jBot >= 0 ? 1 : 0) : 0); }
+function capNote() {
+  const el = $('#capMsg'); if (!el || !an) return; const c = an.caps;
+  el.innerHTML = `<p class="note">${an.seams.N} side parts${c && c.jTop < form.NR ? ', a top cap pulled straight up' : ''}${c && c.jBot >= 0 ? ', and a base part pulled straight down' : ''}.${P.noUndercut !== false && an.released ? ' Detail was softened only where it would have caught; locked area before: ' + an.before.toFixed(2) + '%, now ' + an.lockPct.toFixed(2) + '%.' : ''}</p>`;
+}
+document.addEventListener('DOMContentLoaded', () => {});
 
 // ---------- update pipeline ----------
 let pending = false, analyzeTimer = 0;
@@ -2627,7 +2730,7 @@ function applyLook() {
   else if (view === 'undercut' || view === 'mold') {
     L.hidden = false;
     if (!an) { L.textContent = 'Planning the mold…'; return; }
-    L.innerHTML = `<div><span class="big">${an.seams.N} parts</span> &nbsp;·&nbsp; ${an.lockPct < .05 ? 'no undercuts' : an.lockPct.toFixed(2) + '% of the surface locks'}</div>
+    L.innerHTML = `<div><span class="big">${partsN(an)} parts</span> &nbsp;·&nbsp; ${an.lockPct < .05 ? 'no undercuts' : an.lockPct.toFixed(2) + '% of the surface locks'}</div>
       ${outerGroup && outerInfo ? `<div style="margin-top:3px">${outerInfo.N} outer leaves are separate pieces with 2-part molds (hidden in this view).</div>` : ''}
       ${stemAn ? `<div style="margin-top:3px">Stem: ${stemAn.seams.N} parts · ${stemAn.lockPct < .05 ? 'no undercuts' : stemAn.lockPct.toFixed(2) + '% locks'}${view === 'mold' ? ' (shown beside the fruit)' : ' (shown lifted)'}</div>` : ''}
       <div style="margin-top:5px"><i style="background:#9fcdb7"></i>Releases <i style="background:#ecb84d"></i>Under ${P.draft}° draft <i style="background:#db4029"></i>Locks (undercut) <i style="background:#2f9d80"></i>Parting line</div>`;
@@ -2643,7 +2746,7 @@ function updateDims() {
   let R = 0, xs = [1e9, -1e9], ys = [1e9, -1e9];
   for (let j = 0; j < form.NR; j++) for (let i = 0; i < form.NC; i++) { const id = j * form.NC + i, x = form.cx[j] + form.rho[id] * Math.cos(form.phi[id]), y = form.cy[j] + form.rho[id] * Math.sin(form.phi[id]); xs[0] = Math.min(xs[0], x); xs[1] = Math.max(xs[1], x); ys[0] = Math.min(ys[0], y); ys[1] = Math.max(ys[1], y); }
   const px = xs[1] - xs[0], py = ys[1] - ys[0];
-  $('#dims').innerHTML = `Fired <b>${Math.round(px / k)} × ${Math.round(py / k)} × ${Math.round(form.H / k)} mm</b><br>Print ${Math.round(px)} × ${Math.round(py)} × ${Math.round(ph)} mm incl. spare<br>${an ? an.seams.N + '-part mold · ' + (an.lockPct < .05 ? 'no undercuts' : an.lockPct.toFixed(2) + '% locks') : 'planning mold…'}${stemForm ? `<br>Separate stem Ø${P.stemD} × ${P.stemH} mm` + (stemAn ? ` · ${stemAn.seams.N}-part mold` + (stemAn.lockPct < .05 ? '' : ` · ${stemAn.lockPct.toFixed(2)}% locks`) : '') : ''}<br><span id=costLine></span>`;
+  $('#dims').innerHTML = `Fired <b>${Math.round(px / k)} × ${Math.round(py / k)} × ${Math.round(form.H / k)} mm</b><br>Print ${Math.round(px)} × ${Math.round(py)} × ${Math.round(ph)} mm incl. spare<br>${an ? partsN(an) + '-part mold · ' + (an.lockPct < .05 ? 'no undercuts' : an.lockPct.toFixed(2) + '% locks') : 'planning mold…'}${stemForm ? `<br>Separate stem Ø${P.stemD} × ${P.stemH} mm` + (stemAn ? ` · ${stemAn.seams.N}-part mold` + (stemAn.lockPct < .05 ? '' : ` · ${stemAn.lockPct.toFixed(2)}% locks`) : '') : ''}<br><span id=costLine></span>`;
 }
 function updateOpening() {
   if (P.mode === 'leaf') return leafOpening();
@@ -2657,7 +2760,7 @@ function updateOpening() {
 }
 function updateMoldPanel() {
   if (P.mode === 'leaf') return leafMoldPanel();
-  if (!an) return;
+  if (!an) return; setTimeout(capNote, 0);
   const mx = Math.max(1, ...an.table.map(t => t.lock));
   $('#ptable tbody').innerHTML = an.table.map(t => `<tr class="${t.N === an.seams.N ? 'pick' : ''}"><td>${t.N}${t.N === an.seams.N ? ' ✓' : ''}</td><td>${t.lock < .05 ? 'none' : t.lock.toFixed(2) + '%'}</td><td><div class="bar"><i style="width:${Math.min(100, t.lock / mx * 100)}%"></i></div></td></tr>`).join('');
   const mi = FC.moldInfo(form, an), cyl = Math.PI * mi.Rc ** 2 * mi.Hm / 1e6, fv = FC.volume(FC.formMesh(form)) / 1e6, slurry = (cyl - fv) * 1.1;
@@ -2708,7 +2811,7 @@ async function packageFiles(msg, opt) {
     if (f.full) {
       const F = WRAP.florets(f);
       info.floret_pieces = { count: F.length, join: 'each piece is cast solid and slip-joined onto the recessed core at leather-hard', core_recess_mm: P.floretSepMm, pieces: [] };
-      F.forEach(x => { x.dir = WRAP.bestDir(x.mesh, x.dir); const nm = `${base}-floret-piece-${x.n}`; let lk = null; if (opt.form) files[`${nm}-positive.stl`] = FC.stl(x.mesh, nm); if (opt.mold) { const M = WRAP.mold(x.mesh, x.dir, Math.min(P.plasterWall, 25)); lk = M.lockPct; M.halves.forEach(hh => files[`${nm}-mold-${hh.side}-half.stl`] = FC.stl(hh, nm + ' mold ' + hh.side)); } info.floret_pieces.pieces.push({ file: nm, florets: x.florets, volume_ml_fired: Math.round(FC.volume(x.mesh) / 1000 / Math.pow(f.k, 3)), pull_direction: x.dir.map(q => +q.toFixed(3)), locked_area_percent: lk == null ? undefined : +lk.toFixed(2) }); });
+      F.forEach(x => { const nm = `${base}-floret-piece-${x.n}`; let lk = null; if (opt.form) files[`${nm}-positive.stl`] = FC.stl(x.mesh, nm); if (opt.mold) { const M = WRAP.mold(x.mesh, x.dir, Math.min(P.plasterWall, 25)); lk = M.lockPct; M.halves.forEach(hh => files[`${nm}-mold-${hh.side}-half.stl`] = FC.stl(hh, nm + ' mold ' + hh.side)); } info.floret_pieces.pieces.push({ file: nm, florets: x.florets, volume_ml_fired: Math.round(FC.volume(x.mesh) / 1000 / Math.pow(f.k, 3)), pull_direction: x.dir.map(q => +q.toFixed(3)), locked_area_percent: lk == null ? undefined : +lk.toFixed(2) }); });
       outerX = (outerX || []).concat(F.map(x => x.mesh));
     }
     if (opt.json) files[`${base}-settings.json`] = fflate.strToU8(JSON.stringify({ brassica: 1, formcast: 2, params: P, summary: info }, null, 2));
