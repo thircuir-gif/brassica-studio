@@ -1,4 +1,7 @@
 <!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Brassica Studio</title>
 <meta name="claude:search" content="A 3D cabbage generator for ceramic slip casting. Pick a variety such as savoy, napa, red cabbage, kale or cauliflower, shape a whole head or a single leaf, check undercuts and export print-ready STL positives and plaster mold parts. Works like a parametric sculpture studio with a turntable view.">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -136,6 +139,7 @@ tr.pick td{color:var(--jade);font-weight:700}
           <button class="btn" id="redo" disabled>Redo</button>
         </div>
 
+        <div id="oldEng" class="warn" hidden style="margin-top:8px">This design was made before the leaves were grown with real veins, so it is shown as you saved it. <button class="btn" id="regrow" style="margin-top:6px">Grow it again with real leaves</button></div>
         <div id="headBox">
           <h3>Variety</h3>
           <div id="varieties"></div>
@@ -317,6 +321,365 @@ tr.pick td{color:var(--jade);font-weight:700}
 <script src="https://cdn.jsdelivr.net/npm/three@0.147.0/examples/js/environments/RoomEnvironment.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/fflate@0.8.2/umd/index.js"></script>
 <script>
+// ===== Brassica growth engine (eng 2) =====
+// GROW.leaf(o)  grows one leaf as a flat sheet: outline, branching veins, blade puffed up between the veins, ruffled rim.
+// GROW.head(p)  lays such leaves (or florets) over the head and returns the relief as an image centred on the crown.
+// Everything here is in fired millimetres.
+const GROW = (() => {
+const TAU = Math.PI * 2, GA = Math.PI * (3 - Math.sqrt(5)), D2R = Math.PI / 180;
+const clamp = (x, a, b) => x < a ? a : x > b ? b : x;
+const sstep = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+const hyp = (a, b) => Math.sqrt(a * a + b * b);
+const wrapPi = a => a - TAU * Math.round(a / TAU);
+function rng(seed) { let s = (Math.floor(Math.abs(seed)) * 48271 + 11) % 2147483647 || 1; const f = () => (s = s * 16807 % 2147483647) / 2147483647; f(); f(); f(); return f; }
+function hash2(a, b, s) { let h = Math.imul(a, 374761393) ^ Math.imul(b, 668265263) ^ Math.imul(s, 1911520717); h = Math.imul(h ^ (h >>> 13), 1274126177); h ^= h >>> 16; return (h & 0xffffff) / 0x1000000; }
+function noise(x, y, s) { // smooth, about -1..1
+  const X = Math.floor(x), Y = Math.floor(y), fx = x - X, fy = y - Y, u = fx * fx * fx * (fx * (fx * 6 - 15) + 10), v = fy * fy * fy * (fy * (fy * 6 - 15) + 10);
+  const a = hash2(X, Y, s), b = hash2(X + 1, Y, s), c = hash2(X, Y + 1, s), d = hash2(X + 1, Y + 1, s);
+  return (a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v) * 2 - 1;
+}
+// three box blurs: close to a gaussian, cost independent of the radius
+function blur(A, W, H, r) {
+  const n = Math.max(1, Math.round(r)), T = new Float32Array(A.length), inv = 1 / (2 * n + 1);
+  for (let pass = 0; pass < 2; pass++) {
+    for (let y = 0; y < H; y++) { const o = y * W; let s = A[o] * (n + 1); for (let i = 1; i <= n; i++) s += A[o + Math.min(W - 1, i)]; for (let x = 0; x < W; x++) { T[o + x] = s * inv; s += A[o + Math.min(W - 1, x + n + 1)] - A[o + Math.max(0, x - n)]; } }
+    const S = new Float32Array(W); for (let x = 0; x < W; x++) S[x] = T[x] * (n + 1);
+    for (let i = 1; i <= n; i++) { const o = Math.min(H - 1, i) * W; for (let x = 0; x < W; x++) S[x] += T[o + x]; }
+    for (let y = 0; y < H; y++) { const o = y * W, a = Math.min(H - 1, y + n + 1) * W, b = Math.max(0, y - n) * W; for (let x = 0; x < W; x++) { A[o + x] = S[x] * inv; S[x] += T[a + x] - T[b + x]; } }
+  }
+  return A;
+}
+
+// ---------- outline ----------
+// half width of the blade at v (0 = leaf base, 1 = tip), on each side
+function outlineOf(o) {
+  const Wm = o.W / 2, up = clamp(o.pet || 0, 0, 0.7), pk = clamp(o.peak, 0.15, 0.9), qq = Math.log(0.5) / Math.log(pk), ex = clamp(o.round, 0.2, 1.5), salt = o.seed * 7 + 3, pw = Math.max(1, o.petW / 2);
+  const lob = Math.round(o.lobes || 0), ld = clamp(o.lobeDepth || 0, 0, 0.9), g = Math.max(5, o.edgeGap || 30), fr = o.fringe || 0;
+  const at = (v, side) => {
+    if (v <= 0) return pw;
+    const ub = (v - up) / (1 - up), y = v * o.L; let w = 0;
+    if (ub > 0) {
+      w = Wm * Math.pow(Math.max(0, Math.sin(Math.PI * Math.pow(Math.min(1, ub), qq))), ex);
+      if (o.cordate > 0) w = Math.max(w, Wm * o.cordate * Math.sqrt(Math.max(0, 1 - ub / 0.3)) * sstep(0, 0.05, ub));
+      const env = sstep(0, 0.12, ub) * (1 - sstep(0.93, 1, ub));
+      if (lob) { const c = 0.5 - 0.5 * Math.cos(TAU * (lob * ub + 0.13 * side + 0.35 * noise(ub * 3, side * 9, salt))); w *= 1 - ld * c * c * env * (1 - 0.5 * ub); }
+      w += env * ((o.edgeMm || 0) * 1.5 * noise(y / g * 1.7, side * 31.7, salt) + (o.edgeMm || 0) * 0.5 * noise(y / g * 4.7, side * 17.3, salt + 1));
+      if (fr) w += env * fr * (noise(y / 4.2, side * 5.1, salt + 2) + 0.55 * noise(y / 1.9, side * 3.1, salt + 3));
+    }
+    return Math.max(w, pw * (1 - 0.7 * v) * (1 - sstep(Math.max(0.55, up), 0.95, v)), 0.6 * (1 - v));
+  };
+  return (v, side) => v <= 0.94 ? at(v, side) : at(0.94, side) * Math.sqrt(Math.max(0, 1 - ((v - 0.94) / 0.06) ** 2)); // the tip closes in a round line
+}
+
+// ---------- veins ----------
+function veins(o, hw) {
+  const R = rng(o.seed * 31 + 5), L = o.L, X = [], Y = [], PA = [], ORD = [], st = clamp(Math.min(L / 90, (o.veinGap || 12) / 7), 0.35, 2.4), up = (o.pet || 0) * L;
+  const oc = new Map(), og = Math.max(0.8, (o.veinGap || 10) * 0.2), ok = (x, y) => Math.floor(x / og) + 5000 * Math.floor(y / og);
+  const node = (x, y, p, q) => { X.push(x); Y.push(y); PA.push(p); ORD.push(q); const i = X.length - 1, k = ok(x, y); (oc.get(k) || oc.set(k, []).get(k)).push(i); return i; };
+  const meets = (x, y, q) => { // a vein already there that is not our own stem
+    const k = ok(x, y); let bd = og * og * 0.8, bi = -1;
+    for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (const i of oc.get(k + a + b * 5000) || []) { const d = (X[i] - x) ** 2 + (Y[i] - y) ** 2; if (d < bd) { let c = q, own = false; for (let e = 0; e < 9 && c >= 0; e++) { if (c === i || PA[i] === c) { own = true; break; } c = PA[c]; } if (!own && ORD[i] > 0) { bd = d; bi = i; } } }
+    return bi;
+  }, joins = [];
+  const wob = o.seed * 1.37, mx = y => (o.midWave ?? 1) * L * 0.012 * (Math.sin(y / L * 4.1 + wob) - Math.sin(wob));
+  const inside = (x, y, m) => { const v = y / L; return v > 0 && v < 1 && Math.abs(x) < hw(v, x > 0 ? 1 : 2) - m; };
+  let p = node(mx(0), 0, -1, 0); const mid = [p], nm = Math.floor(L * 0.985 / st);
+  for (let i = 1; i <= nm; i++) { p = node(mx(i * st), i * st, p, 0); mid.push(p); }
+  const ang = o.veinAngle * D2R, ribW = v => o.ribW / 2 * ribTaper(o, v);
+  const later = [];
+  const grow = (x, y, dir, side, par, ord, len0) => { // dir measured from the leaf axis, positive outwards
+    let q = par, d = dir, len = 0, last = -99; const fork = 0.32 + 0.4 * R(), s0 = R() * 99; let forked = ord > 1;
+    const total = Math.max(o.veinGap * 0.5, hw(clamp(y / L, 0.01, 0.99), side) / Math.max(0.35, Math.sin(dir)));
+    for (let i = 0; i < 400; i++) {
+      const t = clamp(len / total, 0, 1.4);
+      d = dir * (1 - 0.62 * o.veinCurve * t) + (o.veinWiggle || 0) * 0.42 * noise(len / Math.min(13, o.veinGap * 0.6) + s0, s0, o.seed + 9);
+      x += Math.sin(d) * st * (side === 1 ? 1 : -1); y += Math.cos(d) * st; len += st;
+      if (!inside(x, y, Math.min(2.8, o.veinGap * 0.14))) break;
+      if (len0 && len > len0) break;
+      if (len > 3.2 * og) { const b = meets(x, y, q); if (b >= 0) { joins.push([q, b]); break; } }
+      q = node(x, y, q, ord);
+      if (!forked && t > fork && R() < 0.35 + 0.6 * (o.veinBranch ?? 0.6)) { forked = true; later.push([x, y, d + (R() < 0.6 ? 0.6 : -0.55) * (0.8 + 0.4 * R()), side, q, 2]); }
+      if (ord === 1 && len - last > o.veinGap * (0.55 + 0.5 * R()) && t > 0.15 && R() < (o.veinBranch ?? 0.6)) { last = len; later.push([x, y, clamp(d + (R() < 0.5 ? 0.9 : -0.85), -0.5, 2.2), side, q, 2, o.veinGap * (0.35 + 0.5 * R())]); }
+    }
+  };
+  if (o.veinMm > 0) for (const side of [1, 2]) {
+    let y = up + o.veinGap * (side === 1 ? 0.25 : 0.6) * (0.6 + 0.6 * R());
+    while (y < L * 0.94) {
+      const v = y / L, i = Math.min(mid.length - 1, Math.round(y / st));
+      if (hw(v, side) > ribW(v) + Math.min(6, o.veinGap * 0.3)) grow(X[mid[i]], Y[mid[i]], ang * (1.12 - 0.35 * (y - up) / (L - up)) * (0.9 + 0.2 * R()), side, mid[i], 1);
+      y += Math.max(3, o.veinGap * (1.15 - 0.62 * v) * (0.7 + 0.6 * R()));
+    }
+  }
+  while (later.length) grow(...later.shift());
+  // finer veins grow toward the points of the blade that no vein feeds yet
+  const fill = (dk, ord) => {
+    const ax = [], ay = []; const Wm = o.W / 2;
+    for (let y = up * 0.96; y < L; y += dk) for (let x = -Wm; x < Wm; x += dk) { const xx = x + (R() - 0.5) * dk * 1.9, yy = y + (R() - 0.5) * dk * 1.9; if (inside(xx, yy, 1.2) && Math.abs(xx) > ribW(yy / L) * 0.8) { ax.push(xx); ay.push(yy); } }
+    const n = ax.length, nd = new Float32Array(n).fill(1e9), ni = new Int32Array(n).fill(-1), alive = new Uint8Array(n).fill(1), born = Float32Array.from({ length: n }, () => 34 * R() * R()), k2 = dk * dk * 0.2, s2 = Math.min(st, dk * 0.32);
+    // nearest node lookup through buckets
+    const bs = dk * 2.2, bw = Math.ceil((2 * Wm + 40) / bs) + 2, bh = Math.ceil((L + 40) / bs) + 2, B = new Map(), key = (x, y) => Math.floor((x + Wm + 20) / bs) + bw * Math.floor((y + 20) / bs);
+    const AB = new Map(); for (let a = 0; a < n; a++) { const k = key(ax[a], ay[a]); (AB.get(k) || AB.set(k, []).get(k)).push(a); }
+    const seeNode = i => { const k = key(X[i], Y[i]); for (let b = -1; b <= 1; b++) for (let c = -1; c <= 1; c++) { const l = AB.get(k + b + c * bw); if (l) for (const a of l) if (alive[a]) { const d = (ax[a] - X[i]) ** 2 + (ay[a] - Y[i]) ** 2; if (d < nd[a]) { nd[a] = d; ni[a] = i; } } } };
+    for (let i = 0; i < X.length; i++) seeNode(i);
+    for (let it = 0; it < 60; it++) {
+      const gx = new Map();
+      for (let a = 0; a < n; a++) if (alive[a] && born[a] <= it) { if (nd[a] < k2) { alive[a] = 0; continue; } const i = ni[a]; if (i < 0) continue; const g = gx.get(i) || gx.set(i, [0, 0]).get(i), l = Math.sqrt(nd[a]); g[0] += (ax[a] - X[i]) / l; g[1] += (ay[a] - Y[i]) / l; }
+      if (!gx.size) { if (it > 34) break; continue; } const made = [];
+      for (const [i, g] of gx) { const l = hyp(g[0], g[1]); if (l < 1e-3) continue; const a = (R() - 0.5) * 0.5, c = Math.cos(a), s = Math.sin(a), ux = g[0] / l, uy = g[1] / l; made.push(node(X[i] + (ux * c - uy * s) * s2, Y[i] + (ux * s + uy * c) * s2, i, ord)); }
+      for (const i of made) seeNode(i);
+    }
+  };
+  if (o.netGap > 0 && o.fineVeins !== false) { fill(Math.max(2.2, o.netGap * 1.7), 3); }
+  // width: every vein carries what its branches need
+  const n = X.length, F = new Float64Array(n), kids = new Uint8Array(n);
+  for (let i = n - 1; i > 0; i--) { if (!kids[i]) F[i] += 1; const a = PA[i]; if (a >= 0) { F[a] += F[i]; kids[a] = Math.min(250, kids[a] + 1); } }
+  // tips close loops with a neighbour
+  const loops = joins;
+  if (o.tipLoops) {
+    const g = o.netGap * 1.25, B = new Map(), Wm = o.W, key = (x, y) => Math.floor((x + Wm) / g) + 4096 * Math.floor((y + 9) / g);
+    for (let i = 0; i < n; i++) { const k = key(X[i], Y[i]); (B.get(k) || B.set(k, []).get(k)).push(i); }
+    for (let i = 0; i < n; i++) if (!kids[i] && ORD[i] >= 3) {
+      const anc = new Set(); let a = i; for (let q = 0; q < 14 && a >= 0; q++) { anc.add(a); a = PA[a]; }
+      let bd = g * g, bi = -1; const k = key(X[i], Y[i]);
+      for (let b = -1; b <= 1; b++) for (let c = -1; c <= 1; c++) for (const j of B.get(k + b + c * 4096) || []) if (!anc.has(j) && !anc.has(PA[j])) { const d = (X[i] - X[j]) ** 2 + (Y[i] - Y[j]) ** 2; if (d < bd && d > 0.2) { bd = d; bi = j; } }
+      if (bi >= 0) loops.push([i, bi]);
+    }
+  }
+  const tip = new Float32Array(n); for (let i = n - 1; i > 0; i--) { const a = PA[i]; if (a >= 0) tip[a] = Math.max(tip[a], tip[i] + st); }
+  return { X, Y, PA, ORD, F, loops, n, mid, mx, tip };
+}
+function ribTaper(o, v) { return 1 - (0.62 + 0.36 * clamp(o.ribTaper ?? 0.7, 0, 1)) * Math.pow(clamp(v, 0, 1), 0.75); }
+
+// ---------- one leaf ----------
+const cache = new Map();
+function leaf(o) {
+  const key = JSON.stringify(o), hit = cache.get(key); if (hit) { cache.delete(key); cache.set(key, hit); return hit; }
+  const t = growLeaf(o); cache.set(key, t); let sz = 0; for (const [, c] of cache) sz += c.D.length; while (sz > 9e6 && cache.size > 1) { const k = cache.keys().next().value; sz -= cache.get(k).D.length; cache.delete(k); } return t;
+}
+function growLeaf(o) {
+  const res = o.res, L = o.L, hw0 = outlineOf(o), TN = Math.ceil(L * 4), tab = [0, 1, 2].map(sd => sd ? Float32Array.from({ length: TN + 2 }, (_, i) => hw0(Math.min(1, i / TN), sd)) : null);
+  const hw = (v, sd) => { if (v <= 0) return tab[sd][0]; if (v >= 1) return tab[sd][TN]; const f = v * TN, i = f | 0; return tab[sd][i] + (tab[sd][i + 1] - tab[sd][i]) * (f - i); }, pad = 3 * res; let Wx = o.W / 2; for (let i = 0; i <= 200; i++) Wx = Math.max(Wx, hw(i / 200, 1), hw(i / 200, 2));
+  const x0 = -Wx - pad, y0 = -pad, nx = Math.ceil((2 * Wx + 2 * pad) / res) + 1, ny = Math.ceil((L + 2 * pad) / res) + 1, N = nx * ny;
+  const G = veins(o, hw), V = new Float32Array(N), D = new Float32Array(N), F = new Float32Array(N);
+  // --- outline: distance to the rim and position along it
+  const E = [], step = Math.max(0.5, res); let arc = 0; const nv = Math.ceil(L / step);
+  const rim = side => { const a = []; for (let i = 0; i <= nv; i++) a.push([(side === 1 ? 1 : -1) * hw(i / nv, side), i / nv * L]); return a; };
+  const r1 = rim(1), r2 = rim(2).reverse(), loop = r1.concat(r2), arcs = [0]; for (let i = 1; i < loop.length; i++) arcs.push(arcs[i - 1] + Math.min(4 * step, hyp(loop[i][0] - loop[i - 1][0], loop[i][1] - loop[i - 1][1])));
+  const near = new Int32Array(N).fill(-1), dq = new Float32Array(N).fill(1e9);
+  const put = (i, j, e) => { const id = j * nx + i, d = (x0 + i * res - loop[e][0]) ** 2 + (y0 + j * res - loop[e][1]) ** 2; if (d < dq[id]) { dq[id] = d; near[id] = e; } };
+  for (let e = 0; e < loop.length - 1; e++) { // densify wide jumps of the rim
+    const m = Math.max(1, Math.ceil(hyp(loop[e + 1][0] - loop[e][0], loop[e + 1][1] - loop[e][1]) / res)); if (m > 60) continue;
+    for (let q = 0; q < m; q++) { const x = loop[e][0] + (loop[e + 1][0] - loop[e][0]) * q / m, y = loop[e][1] + (loop[e + 1][1] - loop[e][1]) * q / m, i = Math.round((x - x0) / res), j = Math.round((y - y0) / res); for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) if (i + a >= 0 && i + a < nx && j + b >= 0 && j + b < ny) { const id = (j + b) * nx + i + a, d = (x0 + (i + a) * res - x) ** 2 + (y0 + (j + b) * res - y) ** 2; if (d < dq[id]) { dq[id] = d; near[id] = q * 2 < m ? e : e + 1; } } }
+  }
+  const from = (i, j, a, b) => { const x = i + a, y = j + b; if (x < 0 || y < 0 || x >= nx || y >= ny) return; const e = near[y * nx + x]; if (e >= 0) put(i, j, e); };
+  for (let j = 0; j < ny; j++) { for (let i = 0; i < nx; i++) { from(i, j, -1, 0); from(i, j, 0, -1); from(i, j, -1, -1); from(i, j, 1, -1); } for (let i = nx - 1; i >= 0; i--) from(i, j, 1, 0); }
+  for (let j = ny - 1; j >= 0; j--) { for (let i = nx - 1; i >= 0; i--) { from(i, j, 1, 0); from(i, j, 0, 1); from(i, j, 1, 1); from(i, j, -1, 1); } for (let i = 0; i < nx; i++) from(i, j, -1, 0); }
+  // --- veins as rounded ridges
+  let rl = 0, nl = 0; for (let i = 0; i < G.n; i++) if (G.ORD[i] === 1 && G.ORD[G.PA[i]] === 0) { rl += Math.pow(G.F[i], 0.42); nl++; } rl = nl ? rl / nl : 1;
+  const wv = o.veinW / 2, seg = (x1, y1, w1, h1, x2, y2, w2, h2) => {
+    const m = Math.max(w1, w2) * 2.1 + res, i0 = Math.max(0, Math.ceil((Math.min(x1, x2) - m - x0) / res)), i1 = Math.min(nx - 1, Math.floor((Math.max(x1, x2) + m - x0) / res)), j0 = Math.max(0, Math.ceil((Math.min(y1, y2) - m - y0) / res)), j1 = Math.min(ny - 1, Math.floor((Math.max(y1, y2) + m - y0) / res));
+    const dx = x2 - x1, dy = y2 - y1, l2 = dx * dx + dy * dy || 1e-9;
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) { const px = x0 + i * res - x1, py = y0 + j * res - y1, t = clamp((px * dx + py * dy) / l2, 0, 1), d2 = (px - t * dx) ** 2 + (py - t * dy) ** 2, w = w1 + (w2 - w1) * t, r = d2 / (w * w); if (r > 4.4) continue; const h = (h1 + (h2 - h1) * t) * Math.exp(-r * 1.15), id = j * nx + i; if (h > V[id]) V[id] = h; }
+  };
+  const wid = new Float32Array(G.n), hei = new Float32Array(G.n), mn = Math.max(0.42, res * 0.85);
+  for (let i = 0; i < G.n; i++) { const r = Math.pow(G.F[i], 0.42) / rl, out = clamp(1 - Math.sqrt(dq[clamp(Math.round((G.Y[i] - y0) / res), 0, ny - 1) * nx + clamp(Math.round((G.X[i] - x0) / res), 0, nx - 1)]) / (o.veinGap * 0.55), 0, 1); wid[i] = Math.max(mn, wv * Math.min(1.5, r)); const tp = Math.min(1, 0.12 + G.tip[i] / (o.veinGap * (G.ORD[i] >= 3 ? 0.65 : 1.35))); wid[i] = Math.max(mn, wid[i] * (0.4 + 0.6 * tp) * (G.ORD[i] >= 3 ? 0.7 : 1)); const f = Math.min(1.35, Math.pow(r, 1.15)) * tp * (G.ORD[i] >= 3 ? 0.6 : 1); hei[i] = (G.ORD[i] >= 3 ? Math.max(o.netMm || 0, o.veinMm * f * 0.9) : Math.max((o.netMm || 0) * 1.2, o.veinMm * f)) * (1 - 0.55 * out); }
+  for (let i = 1; i < G.n; i++) if (G.ORD[i] > 0) { const a = G.PA[i], root = G.ORD[a] < G.ORD[i]; seg(G.X[a], G.Y[a], root ? wid[i] * 1.25 : wid[a], root ? hei[i] : hei[a], G.X[i], G.Y[i], wid[i], hei[i]); }
+  for (const [i, j] of G.loops) seg(G.X[i], G.Y[i], wid[i], hei[i], G.X[j], G.Y[j], Math.min(wid[i], wid[j]), Math.min(hei[i], hei[j]));
+  // --- areoles: the closed net of finest veins
+  const AR = o.areoleGap > 0 ? new Float32Array(N) : null;
+  if (AR) { const g = o.areoleGap, sl = o.seed * 19 + 77, ah = o.netMm || 0, aw = Math.max(0.5, g * 0.075);
+    const gx0 = Math.floor(x0 / g) - 3, gy0 = Math.floor(y0 / g) - 3, gw = Math.ceil(nx * res / g) + 7, gh = Math.ceil(ny * res / g) + 7, PX = new Float32Array(gw * gh), PY = new Float32Array(gw * gh);
+    for (let b = 0; b < gh; b++) for (let a = 0; a < gw; a++) { PX[b * gw + a] = (a + gx0 + 0.5 + 0.86 * (hash2(a, b, sl) - 0.5)) * g; PY[b * gw + a] = (b + gy0 + 0.5 + 0.86 * (hash2(a, b, sl + 1) - 0.5)) * g; }
+    const wk = 6, wn = Math.ceil(nx / wk) + 2, wm = Math.ceil(ny / wk) + 2, WX = new Float32Array(wn * wm), WY = new Float32Array(wn * wm); for (let j = 0; j < wm; j++) for (let i = 0; i < wn; i++) { const x = x0 + i * wk * res, y = y0 + j * wk * res; WX[j * wn + i] = 0.22 * g * noise(x / g * 1.3, y / g * 1.3, sl); WY[j * wn + i] = 0.22 * g * noise(x / g * 1.3 + 9, y / g * 1.3, sl); }
+    for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) { const id = j * nx + i; if (dq[id] > 1e8) continue; const x = x0 + i * res, y = y0 + j * res; if (y < 0 || y > L || Math.abs(x) > hw(y / L, x > 0 ? 1 : 2) + 1) continue;
+      const wi = i / wk | 0, wj = j / wk | 0, wa = i / wk - wi, wb = j / wk - wj, wq = wj * wn + wi, wx = x + (WX[wq] * (1 - wa) + WX[wq + 1] * wa) * (1 - wb) + (WX[wq + wn] * (1 - wa) + WX[wq + wn + 1] * wa) * wb, wy = (y + (WY[wq] * (1 - wa) + WY[wq + 1] * wa) * (1 - wb) + (WY[wq + wn] * (1 - wa) + WY[wq + wn + 1] * wa) * wb) / 1.12, X = Math.floor(wx / g), Y = Math.floor(wy / g); let f1 = 1e9, f2 = 1e9, ax = 0, ay = 0, bx = 0, by = 0;
+      for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) { const cq = (Y + b - gy0) * gw + X + a - gx0, qx = PX[cq], qy = PY[cq], d = (qx - wx) ** 2 + (qy - wy) ** 2; if (d < f1) { f2 = f1; bx = ax; by = ay; f1 = d; ax = qx; ay = qy; } else if (d < f2) { f2 = d; bx = qx; by = qy; } }
+      const e = (f2 - f1) / (2 * Math.max(0.1, hyp(ax - bx, ay - by))), r = e / aw; AR[id] = Math.exp(-r * r); const h = ah * AR[id]; if (h > V[id]) V[id] = h; } }
+  // --- the blade puffs up between the veins that hold it: a membrane pinned along them
+  const cr = Math.max(res, 1.3), cx = Math.ceil(nx * res / cr) + 1, cy = Math.ceil(ny * res / cr) + 1, b = new Float32Array(cx * cy), lam = new Float32Array(cx * cy), src = new Float32Array(cx * cy), puff = o.blisterMm > 0 || o.quiltMm > 0;
+  if (puff) {
+    const vm = Math.max(0.2, o.veinMm), kk = Math.max(1, Math.round(cr / res));
+    for (let j = 0; j < cy; j++) for (let i = 0; i < cx; i++) { let m = 0, ar = 0; const I0 = Math.round(i * cr / res), J0 = Math.round(j * cr / res); for (let a = 0; a < kk; a++) for (let c = 0; c < kk; c++) if (I0 + a < nx && J0 + c < ny) { const w = (J0 + c) * nx + I0 + a; m = Math.max(m, V[w]); if (AR) ar = Math.max(ar, AR[w]); } const x = Math.abs(x0 + i * cr), v = (y0 + j * cr) / L, rb = o.ribW / 2 * ribTaper(o, v); lam[j * cx + i] = 0.012 + 1.6 * Math.pow(m / vm, 0.8) + (x < rb ? 3 : 0) + (o.blisterMm > 0 ? 0.9 * ar * ar : 0); }
+    for (let it = 0; it < 90; it++) for (let j = 1; j < cy - 1; j++) for (let i = 1 + ((j + it) & 1); i < cx - 1; i += 2) { const id = j * cx + i; b[id] += 1.55 * ((b[id - 1] + b[id + 1] + b[id - cx] + b[id + cx] + 1) / (4 + lam[id]) - b[id]); }
+  }
+  const rb0 = Math.pow((o.blisterGap || 9) / cr / 2, 2) / 4 * 0.9, rq0 = Math.pow((o.veinGap || 20) / cr / 2, 2) / 5;
+  const samp = (A, x, y) => { const fx = clamp((x - x0) / cr, 0, cx - 1.001), fy = clamp((y - y0) / cr, 0, cy - 1.001), i = fx | 0, j = fy | 0, a = fx - i, c = fy - j, q = j * cx + i; return (A[q] * (1 - a) + A[q + 1] * a) * (1 - c) + (A[q + cx] * (1 - a) + A[q + cx + 1] * a) * c; };
+  const R2 = rng(o.seed * 77 + 1), salt = o.seed * 13 + 41, holes = [], tears = [];
+  for (let i = 0, m = Math.round((o.holes || 0) * 16); i < m; i++) { const v = 0.3 + 0.62 * R2(), x = (R2() - 0.5) * 1.7 * hw(v, 1); if (Math.abs(x) > o.ribW * 0.7) holes.push([x, v * L, (o.holeMm || 10) / 2 * (0.35 + 1.1 * R2() * R2()), R2() * 99]); }
+  for (let i = 0, m = Math.round((o.tears || 0) * 9); i < m; i++) { const sd = R2() < 0.5 ? 1 : 2, v = 0.4 + 0.55 * R2(), a = 0.9 + 0.5 * R2(); tears.push([(sd === 1 ? 1 : -1) * hw(v, sd), v * L, (sd === 1 ? -1 : 1) * Math.sin(a), -Math.cos(a), (o.tearMm || 18) * (0.4 + 0.8 * R2()), 1.5 + 2.5 * R2()]); }
+  const bladeOn = puff || o.billowMm > 0 || o.wrinkleMm > 0, bl = new Float32Array(cx * cy);
+  if (bladeOn) { for (let j = 0; j < cy; j++) for (let i = 0; i < cx; i++) {
+    const x = x0 + i * cr, y = y0 + j * cr, v = y / L, xm = Math.abs(x - G.mx(clamp(y, 0, L))), rb = Math.max(0.6, o.ribW / 2 * ribTaper(o, v)), d = hw(clamp(v, 0, 1), x > 0 ? 1 : 2) - Math.abs(x), q = b[j * cx + i]; if (d < -4) continue; let h = 0;
+    if (puff) { const zone = o.blisterFrom > 0 ? sstep(o.blisterFrom - 0.12, o.blisterFrom + 0.1, v + 0.06 * noise(x / 20, y / 20, salt)) : 1; if (o.blisterMm > 0) h += o.blisterMm * zone * Math.min(1.7, Math.pow(q / rb0, 0.62)); if (o.quiltMm > 0) h += o.quiltMm * Math.min(1.6, Math.pow(q / rq0, 0.7)); h *= sstep(rb * 0.9, rb * 1.5 + Math.min(4, o.veinGap * 0.2), xm) * sstep(-1, 5, d); }
+    if (o.billowMm > 0) h += o.billowMm * (noise(x / 34, y / 42, salt + 31) + 0.4 * noise(x / 15, y / 19, salt + 32)) * sstep(0, 26, xm) * 0.55;
+    if (o.wrinkleMm > 0) h += o.wrinkleMm * (1 - Math.abs(noise(x / 5 + 0.5 * y / 9, y / 26, salt + 33)) * 2) * sstep(0.1, 0.6, noise(x / 30, y / 30, salt + 34));
+    bl[j * cx + i] = h; } blur(bl, cx, cy, 1); }
+  const wide = clamp((o.petW / o.W - 0.25) / 0.2, 0, 1), rf = Math.max((o.pet || 0) + 0.02 + 0.3 * wide, o.ruffleFrom || 0), B = new Float32Array(N), rg = Math.max(3, o.ruffleGap || 9), reach = o.ruffleReach || rg * 1.6;
+  for (let j = 0; j < ny; j++) { const yr = y0 + j * res, mxj = G.mx(clamp(yr, 0, L)), rbj = Math.max(0.6, o.ribW / 2 * ribTaper(o, yr / L)), dec = Math.pow(Math.max(0, 1.02 - clamp(yr / L, 0, 1)), 0.62); for (let i = 0; i < nx; i++) {
+    const id = j * nx + i, x = x0 + i * res, y = y0 + j * res, v = y / L, side = x > 0 ? 1 : 2, w = hw(clamp(v, 0, 1), side), ax = Math.abs(x);
+    const inn = v >= 0 && v <= 1 && ax < w; let d = Math.sqrt(dq[id]); if (d < 2.5 * res + 1) { const e = 0.5 * step, sl = (hw(clamp((y + e) / L, 0, 1), side) - hw(clamp((y - e) / L, 0, 1), side)) / (2 * e), an = (w - ax) / Math.sqrt(1 + sl * sl); if (Math.abs(an) < 2 * res + 1 && v > 0.004 && v < 0.99) d = Math.abs(an); } if (!inn) d = -d;
+    if (d > 0) { for (const h of holes) { const q = hyp(x - h[0], y - h[1]); if (q < h[2] * 2.4) d = Math.min(d, q - h[2] * (1 + 0.55 * noise((x - h[0]) / h[2] * 1.3 + h[3], (y - h[1]) / h[2] * 1.3, salt))); } for (const h of tears) { const px = x - h[0], py = y - h[1], t = px * h[2] + py * h[3]; if (t < h[4] + 6) { const wob = 1.6 * noise(t / 5, h[4], salt), q = Math.abs(px * h[3] - py * h[2] + wob) - h[5] * Math.max(0, 1 - Math.max(0, t) / h[4]); d = Math.min(d, t < h[4] ? q : hyp(q, t - h[4])); } } }
+    D[id] = d; if (d <= -res * 2) { V[id] = 0; continue; }
+    // midrib
+    const xm = Math.abs(x - mxj), rb = rbj, t = xm / rb, pe = 2 + 6 * (o.ribFlat || 0);
+    let hr = 0; if (t < 1.35) { hr = o.ribMm * Math.pow(Math.max(0, 1 - Math.pow(t / 1.35, pe)), 1.25) * dec; if (o.striae > 0 && hr > 0) hr *= 1 + 0.02 * noise(x / 1.6, y / 60, salt + 5) + o.striae * 0.5 * Math.sin(x * 2.3 + 0.8 * noise(x / 6, y / 40, salt)); }
+    const kn = Math.min(1.2, hr * 0.5 + 0.2), s = Math.max(kn - Math.abs(hr - V[id]), 0) / kn; V[id] = Math.max(hr, V[id]) + s * s * kn * 0.25;
+    if (bladeOn) { const z = samp(bl, x, y); B[id] = z; }
+    if (o.ruffleMm > 0 && d < reach * 1.5 && near[id] >= 0) {
+      const a = arcs[near[id]], e = 1 - sstep(0, reach * 1.5, d), e2 = 1 - sstep(0, reach * 0.55, d), ph = TAU * a / rg + 2.2 * noise(a / rg / 1.7, 3.3, salt), base = sstep(rf, rf + 0.2 + 0.12 * wide, v);
+      F[id] = base * (e * e * Math.sin(ph) * (0.75 + 0.5 * noise(a / rg / 2.3, 8.8, salt)) + 0.5 * e2 * Math.sin(ph * 2.31 + 1.7));
+    }
+  } }
+  blur(F, nx, ny, Math.max(1, 0.8 / res)); if (res < cr) blur(B, nx, ny, Math.max(1, 0.5 / res));
+  return { o, res, x0, y0, nx, ny, V, B, D, F, L, hw, mx: G.mx, out: new Float32Array(4) };
+}
+// bilinear read of all four maps at (x, y) into T.out = [vein, blade, rim distance, ruffle]; false outside
+function read(T, x, y) {
+  const fx = (x - T.x0) / T.res, fy = (y - T.y0) / T.res; if (fx < 0 || fy < 0 || fx >= T.nx - 1 || fy >= T.ny - 1) return false;
+  const i = fx | 0, j = fy | 0, a = fx - i, c = fy - j, q = j * T.nx + i, w0 = (1 - a) * (1 - c), w1 = a * (1 - c), w2 = (1 - a) * c, w3 = a * c, n = T.nx, O = T.out;
+  O[2] = T.D[q] * w0 + T.D[q + 1] * w1 + T.D[q + n] * w2 + T.D[q + n + 1] * w3; if (O[2] < -T.res) return false;
+  O[0] = T.V[q] * w0 + T.V[q + 1] * w1 + T.V[q + n] * w2 + T.V[q + n + 1] * w3;
+  O[1] = T.B[q] * w0 + T.B[q + 1] * w1 + T.B[q + n] * w2 + T.B[q + n + 1] * w3;
+  O[3] = T.F[q] * w0 + T.F[q + 1] * w1 + T.F[q + n] * w2 + T.F[q + n + 1] * w3; return true;
+}
+
+// ---------- the head ----------
+// prof(s): radius at arc length s from the crown; A: arc length crown to stalk
+function head(p, prof, A, px) {
+  const N = Math.min(2200, Math.ceil(2 * A / px) | 1), c = (N - 1) / 2, h = A / c, H = new Float32Array(N * N), RAD = new Float32Array(1025), seed = p.cabSeed || 1;
+  let Rm = 0, sm = 0; for (let i = 0; i <= 1024; i++) { RAD[i] = prof(i / 1024 * A); if (RAD[i] > Rm) { Rm = RAD[i]; sm = i / 1024 * A; } }
+  const rad = s => { const f = clamp(s / A, 0, 0.99999) * 1024, i = f | 0; return RAD[i] + (RAD[i + 1] - RAD[i]) * (f - i); };
+  // shoulder: where the crown turns into the side
+  let ss = sm; for (let i = 0; i <= 1024; i++) if (RAD[i] > 0.86 * Rm) { ss = i / 1024 * A; break; } ss = Math.max(ss, Rm * 0.7);
+  const RHO = new Float32Array(N * N), TH = new Float32Array(N * N); for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) { const dx = (x - c) * h, dy = (y - c) * h, id = y * N + x; RHO[id] = hyp(dx, dy); TH[id] = Math.atan2(dy, dx); }
+  const ctx = { wMax: Rm * (sm > 1.35 * ss ? 2.3 : 2.75), p, N, c, h, H, A, Rm, sm, ss, rad, RHO, TH, seed, px };
+  const cv = clamp(p.curdFrom ?? 0.5, 0, 1);
+  if (p.floret) curd(ctx, cv);
+  if (p.leaves > 0) p.rosette ? rosette(ctx) : wrap(ctx);
+  // keep the overall size: take out the slow average of the layers ring by ring
+  const nb = 160, sum = new Float64Array(nb + 1), cnt = new Float64Array(nb + 1);
+  for (let i = 0; i < H.length; i++) if (RHO[i] < A) { const b = RHO[i] / A * nb | 0; sum[b] += H[i]; cnt[b]++; }
+  let av = new Float32Array(nb + 1); for (let i = 0; i <= nb; i++) av[i] = cnt[i] ? sum[i] / cnt[i] : 0; av = blur(av, nb + 1, 1, 14);
+  for (let i = 0; i < H.length; i++) { const f = Math.min(nb - 0.001, RHO[i] / A * nb), b = f | 0; H[i] -= 0.9 * (av[b] + (av[b + 1] - av[b]) * (f - b)); }
+  { const B = blur(Float32Array.from(H), N, N, Rm * (p.sphere ? 0.26 : 0.34) / h), f = p.sphere ? 1 : p.floret === 2 ? 0 : p.floret ? 0.35 : 0.6; for (let i = 0; i < H.length; i++) H[i] -= f * B[i]; }
+  const sample = (s, th) => { // Catmull-Rom would ring at the rims: bilinear on a fine image
+    const fx = c + s * Math.cos(th) / h, fy = c + s * Math.sin(th) / h; if (fx < 0 || fy < 0 || fx >= N - 1 || fy >= N - 1) return 0;
+    const i = fx | 0, j = fy | 0, a = fx - i, b = fy - j, q = j * N + i; return (H[q] * (1 - a) + H[q + 1] * a) * (1 - b) + (H[q + N] * (1 - a) + H[q + N + 1] * a) * b;
+  };
+  return { N, h, H, A, sample, rad, ss, Rm };
+}
+// lays one leaf over what is there. az: where its midrib sits; up: true = base at the stalk, tip over the crown; false = base at the crown (rosette)
+function lay(C, T, a) {
+  const { N, H, RHO, TH, A, ss, rad, Rm } = C, U = Float32Array.from(H), L = T.L;
+  blur(U, N, N, a.drape / C.h);
+  // the leaf lies on the crown like a sheet over a ball (it can cross the pole), and is wrapped round the flank like a sheet round a post
+  const RR = new Float32Array(1025), MM = new Float32Array(1025), SN = new Float32Array(1025), CS = new Float32Array(1025), tall = C.sm > 1.35 * ss || rad(ss * 1.9) > 0.86 * Rm, sE = tall ? ss * 1.12 : C.sm;
+  for (let i = 0; i <= 1024; i++) { const s = i / 1024 * A, ps = s < sE ? Math.PI / 2 * s / sE : Math.PI / 2 * (1 + (s - sE) / (A - sE)); RR[i] = Math.max(rad(s), 0.5); MM[i] = sstep(sE * 0.45, sE * 1.1, s); SN[i] = Math.sin(ps); CS[i] = Math.cos(ps); }
+  const O = T.out, soft = 1.7 * Math.max(C.h, T.res), spk = (a.spiral || 0) * D2R / L, S90 = Math.PI / 2, off = a.off || 0;
+  for (let id = 0; id < H.length; id++) {
+    const s = RHO[id]; if (s >= A) continue; let d = wrapPi(TH[id] - a.az); const ad = Math.abs(d);
+    if (ad > S90 && s > sE * 1.05) continue;
+    const q = s / A * 1024 | 0, m = MM[q] * (ad < 0.96 ? 1 : ad > 1.5 ? 0 : 1 - sstep(0.96, 1.5, ad)), sd = Math.sin(d), cd = Math.cos(d);
+    let u = 0, sv = 0; if (m < 1) { u = Rm * Math.asin(SN[q] * sd); const an = Math.atan2(SN[q] * cd, CS[q]), aa = Math.abs(an); sv = aa < S90 ? aa / S90 * sE : sE + (aa / S90 - 1) * (A - sE); if (an < 0) sv = -sv; }
+    sv = sv * (1 - m) + s * m; const v = a.up ? a.v0 - sv : sv + off;
+    if (v < -2 || v > L + 2) continue;
+    u = (u * (1 - m) + RR[q] * d * m - spk * v * Rm * Math.sin(Math.PI * Math.min(1, v / L)) * 0.6) * (a.flip ? -1 : 1);
+    if (!read(T, u, v)) continue;
+    const D = O[2]; if (D <= 0) continue;
+    const thin = 1 - Math.exp(-D / a.taper), k = D > 4.5 * a.liftR ? 0 : a.lift * (0.35 + 0.65 * clamp(0.5 + 0.9 * noise(u / 26, v / 26, a.salt), 0, 1)) * Math.exp(-D / a.liftR) * sstep(0.12, 0.45, v / L);
+    let z = U[id] + a.edge + a.thick * thin + (O[0] + O[1]) * (0.25 + 0.75 * thin) + O[3] * a.ruffle + k + (a.tip || 0) * Math.pow(v / L, 2);
+    const lo = H[id] + a.edge * 0.7; if (z < lo) { const w = 1 - sstep(2, 12, D); z += (lo - z) * w; }
+    const w = sstep(0, soft, D); H[id] += (z - H[id]) * w;
+  }
+}
+function leafSpec(p, C, L, W, seed, over) {
+  return Object.assign({ res: C ? Math.max(C.h * 1.1, 0.42) : 0.6, seed, L, W, peak: p.leafPeak, round: p.leafRound, pet: p.bladeFrom || 0, petW: p.leafBase || p.ribW * 1.6, edgeMm: p.edgeMm, edgeGap: p.edgeGap, lobes: p.leafLobes || 0, lobeDepth: p.leafLobeDepth || 0, fringe: p.fringeMm || 0, areoleGap: p.areoleGap ?? (p.blisterMm > 0 ? p.blisterGap : p.netGap * 0.8),
+    ribW: p.ribW, ribMm: p.ribMm, ribFlat: p.ribFlat, ribTaper: p.ribTaper, striae: p.striae, veinMm: p.veinMm, veinW: p.veinW, veinGap: p.veinGap, veinAngle: p.veinAngle, veinCurve: p.veinCurve, veinBranch: p.veinBranch, veinWiggle: p.veinWiggle, netMm: p.netMm, netGap: p.netGap,
+    blisterMm: p.blisterMm, blisterGap: p.blisterGap, blisterFrom: p.blisterFrom, quiltMm: p.quiltMm, billowMm: p.billowMm, wrinkleMm: p.wrinkleMm, ruffleMm: p.ruffleMm, ruffleGap: p.ruffleGap, ruffleReach: p.ruffleReach || 0, holes: 0, holeMm: p.holeMm, tears: 0, tearMm: p.tearMm }, over || {});
+}
+const Q = (x, q) => Math.round(x / q) * q;
+function wrap(C) {
+  const { p, A, Rm, seed } = C, n = Math.round(p.leaves), R = rng(seed * 101 + 7), v = p.leafVar ?? 0.6, az0 = R() * TAU, div = (p.leafDiv || 137.5) * D2R, kinds = Math.min(n, 4);
+  for (let i = 0; i < n; i++) { // from the inside out
+    const t = n > 1 ? i / (n - 1) : 1, reach = (p.leafReachIn * p.leafReach + (p.leafReach - p.leafReachIn * p.leafReach) * Math.pow(t, 1.3)) * (1 + (R() - 0.5) * 0.24 * v);
+    const full = A * 1.0, L = Q(Math.max(20, full * reach * 1.18), 2), W = Q(Math.min(C.wMax, p.leafSpan * TAU * Rm * 0.44) * (1 - 0.3 * v * R()), 2), k = i % kinds, out = t > 0.55 ? 1 : 0;
+    const T = leaf(leafSpec(p, C, L, W, seed * 5 + k + 1, { holes: out * (p.holes || 0), tears: out * (p.tears || 0) }));
+    lay(C, T, { up: true, v0: A, az: az0 + i * div + (R() - 0.5) * 0.5 * v, spiral: (p.leafSpiral || 0) * (0.6 + 0.8 * R()), flip: i % 2 === 1, sx: 1, drape: 3 + 0.02 * Rm, thick: p.leafStep, edge: 0.32, taper: 3 + p.leafStep * 1.6, lift: p.curlMm, liftR: 7 + Rm * 0.03, ruffle: p.ruffleMm, salt: seed + i * 17 });
+  }
+}
+function rosette(C) {
+  const { p, A, Rm, seed } = C, n = Math.round(p.leaves), R = rng(seed * 101 + 7), v = p.leafVar ?? 0.6, az0 = R() * TAU, div = (p.leafDiv || 137.5) * D2R, kinds = Math.min(n, 6);
+  for (let i = 0; i < n; i++) { // the outer, lower leaves first; the heart lies on top
+    const t = 1 - i / Math.max(1, n - 1), reach = (0.16 + (p.leafReach - 0.16) * Math.pow(t, 0.8)) * (1 + (R() - 0.5) * 0.16 * v), off = A * 0.07 * Math.pow(1 - t, 2.2), L = Q(Math.max(14, A * reach + off), 2), W = Q(Math.max(14, p.leafSpan * TAU * Rm * 0.42 * (0.22 + 0.78 * Math.pow(t, 0.7)) * (1 + (R() - 0.5) * 0.25 * v)), 2), sc = 0.35 + 0.65 * Math.pow(t, 0.6), k = i;
+    const T = leaf(leafSpec(p, C, L, W, seed * 5 + k % kinds + 1, { ribW: p.ribW * sc, ribMm: p.ribMm * sc, veinMm: p.veinMm * sc, veinW: Math.max(0.9, p.veinW * sc), veinGap: p.veinGap * sc, ruffleGap: p.ruffleGap * (0.55 + 0.45 * sc), ruffleReach: (p.ruffleReach || 14) * sc, fringe: (p.fringeMm || 0) * sc, blisterGap: p.blisterGap * sc, edgeMm: p.edgeMm * sc }));
+    lay(C, T, { up: false, off, az: az0 + i * div + (R() - 0.5) * 0.3 * v, spiral: (p.leafSpiral || 0) * (R() - 0.4), flip: i % 2 === 1, sx: 1, drape: 5, thick: p.leafStep * (0.6 + 0.4 * sc), edge: 0.35, taper: 11, lift: p.curlMm * sc, liftR: 8, ruffle: p.ruffleMm * sc, tip: (0.4 + 1.6 * t) * p.leafStep, salt: seed + i * 17 });
+  }
+}
+
+// ---------- florets ----------
+// Lays rounded cells: for every pixel the nearest and second nearest point (distances scaled by each point's own size)
+function cellMap(C, pts, own) { // own: map of the larger cells; a small bud never grows over onto its neighbour's head
+  const { N, c, h, A, rad, RHO, TH } = C, F1 = new Float32Array(N * N).fill(9), F2 = new Float32Array(N * N).fill(9), ID = new Int32Array(N * N).fill(-1);
+  pts.forEach((q, n) => {
+    const st = q.s > 1 ? rad(q.s) / q.s : 1, rr = q.r * 2.0, ex = rr / Math.max(0.25, Math.min(1, st)), X = q.s * Math.cos(q.th), Y = q.s * Math.sin(q.th), er = [Math.cos(q.th), Math.sin(q.th)];
+    const i0 = Math.max(0, Math.floor(c + (X - ex) / h)), i1 = Math.min(N - 1, Math.ceil(c + (X + ex) / h)), j0 = Math.max(0, Math.floor(c + (Y - ex) / h)), j1 = Math.min(N - 1, Math.ceil(c + (Y + ex) / h));
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+      const id = j * N + i; if (own && own[id] !== q.pi) continue; const dx = (i - c) * h - X, dy = (j - c) * h - Y; let a = dx * er[0] + dy * er[1], b = -dx * er[1] + dy * er[0];
+      if (q.s > q.r * 3) { b = wrapPi(TH[id] - q.th) * rad(RHO[id]); a = RHO[id] - q.s; } else b *= st;
+      const d = Math.sqrt(a * a + b * b) / q.r; if (d >= 2) continue;
+      if (d < F1[id]) { F2[id] = F1[id]; F1[id] = d; ID[id] = n; } else if (d < F2[id]) F2[id] = d;
+    }
+  });
+  return { F1, F2, ID };
+}
+// golden-angle rows of points over the crown, spacing(s) apart, down to arc length end
+function phyllo(C, spacing, end, phase) {
+  const pts = []; let acc = 0, n = 0; const M = 6000, ds = end / M;
+  for (let i = 0; i < M; i++) { const s = (i + 0.5) * ds, sp = spacing(s), r = Math.max(C.rad(s), s * 0.5); acc += TAU * r * ds / (0.9 * sp * sp); while (acc > n + 0.35) { pts.push({ s, th: phase + n * GA, sp, n }); n++; } }
+  return pts;
+}
+function kidsOf(C, par, pi, count, size, spread, R, jit) { // a small spiral of points around a parent, in its own tangent plane
+  const out = [], ph = par.ph ?? R() * TAU;
+  for (let i = 0; i < count; i++) {
+    const q = Math.sqrt((i + 0.4) / count) * spread, a = ph + i * GA * (par.n % 2 ? 1 : -1), u = q * Math.cos(a) + (R() - 0.5) * jit, w = q * Math.sin(a) + (R() - 0.5) * jit;
+    let s = par.s + u, th; if (par.s > spread * 1.2) { th = par.th + w / Math.max(3, C.rad(clamp(s, 0, C.A))); } else { const X = par.s * Math.cos(par.th) + u * Math.cos(par.th) - w * Math.sin(par.th), Y = par.s * Math.sin(par.th) + u * Math.sin(par.th) + w * Math.cos(par.th); s = hyp(X, Y); th = Math.atan2(Y, X); }
+    if (s < C.A) out.push({ s: Math.max(0, s), th, r: size * (1 + (R() - 0.5) * Math.min(1.1, jit / size * 0.8)), pi, q: q / spread, n: i, ph: a });
+  }
+  return out;
+}
+function curd(C, from) {
+  const { p, A, H, N, seed, RHO } = C, kind = Math.round(p.floret), R = rng(seed * 57 + 3), end = Math.min(A * 0.97, A * (1 - from) + p.floretGap * 0.4), g = p.floretGap, amp = p.floretMm, lv = Math.round(p.floretLevels || 2), bead = p.beadMm || 0;
+  const M0 = new Float32Array(N * N); for (let i = 0; i < M0.length; i++) M0[i] = 1 - sstep(end - g * 0.2, end + g * 0.25, RHO[i]);
+  if (kind === 2) { // romanesco: exact spirals of cones on cones on cones
+    const sp = s => g * (0.16 + 0.98 * Math.pow(clamp(s / (A * 0.6), 0, 1), 0.75)), P1 = phyllo(C, sp, end, R() * TAU); P1.forEach(q => { q.r = q.sp * 0.6; q.ph = q.th; });
+    const tier = (P, n0, e, small, min) => { const out = []; P.forEach((q, pi) => { if (q.r < min) return; const n = Math.round(n0 * clamp(q.r / (g * 0.5), 0.5, 1)), ex = q.r * 1.12; for (let i = 0; i < n; i++) { const t = (i + 0.5) / n, rr = ex * Math.pow(t, e), a = q.ph + i * GA, k = kid(C, q, rr * Math.cos(a), rr * Math.sin(a)); if (k) out.push(Object.assign(k, { r: ex * small * (0.3 + 0.7 * Math.pow(t, 0.55)), ph: a, t, pi })); } }); return out; };
+    const c1 = cellMap(C, P1), P2 = tier(P1, 24, 0.6, 0.3, 2), c2 = cellMap(C, P2, c1.ID), P3 = lv > 1 ? tier(P2, 13, 0.6, 0.36, Math.max(2, C.h * 4)) : [], c3 = P3.length ? cellMap(C, P3, c2.ID) : null;
+    const cone = (f, m, e) => Math.max(0, 1 - Math.pow(Math.min(m, f) / m, e));
+    for (let i = 0; i < H.length; i++) { const a = c1.ID[i]; if (a < 0 || M0[i] <= 0) continue; const k = P1[a].sp / g; let z = amp * 1.25 * k * cone(c1.F1[i], 1.1, 0.95);
+      if (c2.ID[i] >= 0) z += P2[c2.ID[i]].r * 1.0 * cone(c2.F1[i], 1.3, 1.1); if (c3 && c3.ID[i] >= 0) z += P3[c3.ID[i]].r * 0.8 * cone(c3.F1[i], 1.25, 1.5); H[i] = z * M0[i]; }
+    return;
+  }
+  const broc = kind === 3, irr = broc ? 0.55 : 0.75, sp = s => g * (broc ? 0.8 + 0.3 * sstep(0, A * 0.5, s) : 0.72 + 0.4 * sstep(0, A * 0.5, s));
+  const P1 = phyllo(C, sp, end, R() * TAU); P1.forEach(q => { q.s = clamp(q.s + (R() - 0.5) * q.sp * irr, 0, A); q.th += (R() - 0.5) * q.sp * irr / Math.max(q.sp * 0.7, C.rad(q.s)); q.r = q.sp * (0.62 + (R() - 0.5) * 0.36); q.up = (R() - 0.5) * 0.7; });
+  const c1 = cellMap(C, P1), dome = (f, m, e) => Math.pow(Math.max(0, 1 - Math.pow(Math.min(f, m) / m, 2)), e);
+  const g2 = broc ? g * 0.34 : g * 0.3, P2 = []; P1.forEach((q, pi) => P2.push(...kidsOf(C, q, pi, Math.round(clamp(Math.pow(q.r * 1.12 / g2, 2) * 3.6, 6, 40)), g2 * 0.62, q.r * 1.12, R, g2 * (broc ? 0.6 : 1.05)))); P2.forEach(q => { q.up = (R() - 0.5); });
+  const c2 = cellMap(C, P2, c1.ID), g3 = broc ? Math.max(1.5, p.budGap || 1.9) : Math.max(2, g * 0.1), P3 = [];
+  if (lv > 1 && bead > 0) P2.forEach((q, pi) => P3.push(...kidsOf(C, q, pi, Math.round(clamp(Math.pow(q.r * 1.15 / g3, 2) * 3.7, 5, 60)), g3 * 0.62, q.r * 1.15, R, g3 * (broc ? 0.45 : 0.6)))); P3.forEach(q => { q.up = R() - 0.5; });
+  const c3 = P3.length ? cellMap(C, P3, c2.ID) : null;
+  for (let i = 0; i < H.length; i++) {
+    const a = c1.ID[i]; if (a < 0 || M0[i] <= 0) continue; const e1 = clamp((c1.F2[i] - c1.F1[i]) / 0.55, 0, 1), q = P1[a];
+    let z = amp * (dome(c1.F1[i], 1.5, 0.62) * (1 + 0.35 * q.up) * (0.45 + 0.55 * Math.sqrt(1 - (1 - e1) * (1 - e1))) + 0.18 * q.up);
+    const b = c2.ID[i]; if (b >= 0) { const e2 = clamp((c2.F2[i] - c2.F1[i]) / 0.5, 0, 1); z += g2 * (broc ? 0.4 : 0.46) * (dome(c2.F1[i], 1.5, 0.62) * (broc ? 0.78 + 0.22 * e2 : 0.55 + 0.45 * Math.sqrt(1 - (1 - e2) * (1 - e2))) + 0.3 * P2[b].up); }
+    if (c3 && c3.ID[i] >= 0) z += bead * (1.15 * dome(c3.F1[i], 1.15, 0.5) + 0.45 * P3[c3.ID[i]].up);
+    H[i] = z * M0[i];
+  }
+}
+function kid(C, q, u, w) { let s = q.s + u, th; if (q.s > q.r * 3) th = q.th + w / Math.max(3, C.rad(clamp(s, 0, C.A))); else { const X = q.s * Math.cos(q.th) + u * Math.cos(q.th) - w * Math.sin(q.th), Y = q.s * Math.sin(q.th) + u * Math.sin(q.th) + w * Math.cos(q.th); s = hyp(X, Y); th = Math.atan2(Y, X); } return s < C.A && s >= 0 ? { s, th } : null; }
+
+return { leaf, growLeaf, read, head, outlineOf, leafSpec, noise, rng, blur, sstep, clamp, wrapPi, ribTaper };
+})();
+if (typeof module !== 'undefined') module.exports = GROW;
+
 // ===== Brassica core (Formcast/Fructa engine + cabbage heads): form field, mesh, mold analysis, mold pieces, STL =====
 const FC = (() => {
 const TAU = Math.PI * 2;
@@ -467,8 +830,8 @@ function fruitShape(p) {
     const prof = makeProfile(p), tsk = clamp((p.stalkH || 0) / p.height, 0, 0.4), sr = clamp((p.stalkD || 30) / p.width, 0.03, 0.7), br = clamp(p.baseRound ?? 0.22, 0.02, 0.5);
     const sph = (1 - tsk) * p.height / p.width, head = p.sphere ? (t => { if (t <= tsk) return 0; const u = (t - tsk) / (1 - tsk); return Math.sqrt(Math.max(0, 1 - (2 * u - 1) ** 2)) * sph; }) : t => { if (t <= tsk) return 0; const u = (t - tsk) / (1 - tsk), w = u >= br ? 1 : Math.pow(Math.max(0, 1 - Math.pow(1 - u / br, 2.2)), 0.5); return prof(u) * w; };
     const kk = sr * 0.6, sm = (a, b) => { const h = Math.max(kk - Math.abs(a - b), 0) / kk; return Math.max(a, b) + h * h * kk * 0.25; };
-    const rad = tsk > 0 ? (t => sm(t <= tsk + 0.12 ? sr * (t <= tsk ? 0.93 + 0.07 * t / tsk : 1 - sstep(tsk, tsk + 0.12, t)) : 0, head(t))) : (t => Math.max(head(t), 0.02));
-    return { rad, bodyR: rad, stemR: () => 0, wBody: () => 1, tb: 1, sl: 0, teeth: false, Htot: p.height, seat: false };
+    const rad = tsk > 0 ? (t => p.eng === 2 && t > 0.6 ? Math.max(1e-3, head(t)) : sm(t <= tsk + 0.12 ? sr * (t <= tsk ? 0.93 + 0.07 * t / tsk : 1 - sstep(tsk, tsk + 0.12, t)) : 0, head(t))) : (t => Math.max(head(t), 0.02));
+    return { rad, bodyR: rad, stemR: () => 0, wBody: () => 1, tb: 1, sl: 0, teeth: false, Htot: p.height, seat: false, hs: p.stalkH || 0 };
   }
   const body = makeProfile(p), Hb = p.height;
   if (sH <= 0) return { rad: body, bodyR: body, stemR: () => 0, wBody: () => 1, tb: 1, sl: 0, teeth, Htot: Hb, seat: false };
@@ -942,6 +1305,7 @@ function cabbageSkin(p) {
 // vertex spacing the cabbage relief needs (fired mm)
 function cabSpacing(p) {
   if (!cabOn(p)) return Infinity;
+  if (p.eng === 2) return clamp(TAU * p.width / 2 / 900, 0.26, 0.7);
   let g = Math.max(0.7, (p.veinW || 2.4) / 1.4);
   if (p.blisterMm > 0) g = Math.min(g, Math.max(0.6, p.blisterGap / 5));
   if (p.ruffleMm > 0) g = Math.min(g, Math.max(0.6, p.ruffleGap / 6));
@@ -1026,6 +1390,90 @@ function makeProfile(p) {
   let mx = 0; for (let i = 0; i <= 400; i++) mx = Math.max(mx, prof(i / 400));
   return t => prof(t) / mx;
 }
+// the grown engine: designs with eng 2 carry real leaves (grow.js); older designs keep the first engine
+const GR = typeof GROW !== 'undefined' ? GROW : null;
+const grown = p => p.eng === 2 && !p._stem && !!GR;
+let headCache = { key: '', H: null };
+const HEAD_KEYS = ['height', 'width', 'profile', 'domeStart', 'crown', 'foot', 'sphere', 'baseRound', 'stalkD', 'stalkH', 'cabSeed', 'leaves', 'rosette', 'leafDiv', 'leafVar', 'leafReach', 'leafReachIn', 'leafSpan', 'leafSpiral', 'leafStep', 'leafPeak', 'leafRound', 'bladeFrom', 'leafBase', 'leafLobes', 'leafLobeDepth', 'fringeMm', 'edgeMm', 'edgeGap', 'curlMm', 'ribW', 'ribMm', 'ribFlat', 'ribTaper', 'striae', 'veinMm', 'veinW', 'veinGap', 'veinAngle', 'veinCurve', 'veinBranch', 'veinWiggle', 'netMm', 'netGap', 'areoleGap', 'blisterMm', 'blisterGap', 'blisterFrom', 'quiltMm', 'billowMm', 'wrinkleMm', 'ruffleMm', 'ruffleGap', 'ruffleReach', 'holes', 'holeMm', 'tears', 'tearMm', 'floret', 'floretGap', 'floretMm', 'floretLevels', 'curdFrom', 'beadMm', 'budGap'];
+function growHead(p, rad, k, A, NC, res) {
+  const px = res || clamp(TAU * p.width / 2 / NC * 0.9, 0.36, 1.8), key = JSON.stringify(HEAD_KEYS.map(q => p[q])) + px.toFixed(3);
+  if (headCache.key === key) return headCache.H;
+  const M = 4000, S = new Float32Array(M + 1), Rr = new Float32Array(M + 1); let pr = [rad(1) / k, p.height]; Rr[0] = pr[0];
+  for (let i = 1; i <= M; i++) { const t = 1 - Math.pow(i / M, 4), q = [rad(t) / k, t * p.height]; S[i] = S[i - 1] + Math.hypot(q[0] - pr[0], q[1] - pr[1]); Rr[i] = q[0]; pr = q; }
+  const f = A / S[M]; let i = 0; const prof = s => { s /= f; if (s < S[i]) i = 0; while (i < M - 1 && S[i + 1] < s) i++; const d = Math.max(1e-9, S[i + 1] - S[i]); return Rr[i] + (Rr[i + 1] - Rr[i]) * clamp((s - S[i]) / d, 0, 1); };
+  const H = GR.head(p, prof, A, px); headCache = { key, H }; return H;
+}
+// Guaranteed release for grown heads. Crown and underside: each ring must be wider than the next one toward the pole.
+// Flanks: seen from the middle of its mold part, a ring may only widen toward the parting lines. Whatever dips behind is filled flush.
+function releaseCaps(f) {
+  const { NC, NR, rho } = f, c = f._caps; if (!c) return;
+  const e = 0.004;
+  if (c.jTop < NR) for (let i = 0; i < NC; i++) for (let j = NR - 2; j >= c.jTop - 1; j--) { const a = rho[(j + 1) * NC + i] + e; if (rho[j * NC + i] < a) rho[j * NC + i] = a; }
+  if (c.jBot >= 0) for (let i = 0; i < NC; i++) for (let j = 1; j <= Math.min(NR - 1, c.jBot + 1); j++) { const a = rho[(j - 1) * NC + i] + e; if (rho[j * NC + i] < a) rho[j * NC + i] = a; }
+}
+// On the flanks every ring is read again at its own height as the outermost skin of the leaves: no fold can hide behind another.
+function outerSkin(f) {
+  const { NC, NR, rho, zo, z } = f, c = f._caps, j0 = c ? c.jBot + 1 : 0, j1 = c ? c.jTop : NR, R = new Float64Array(NR), r = new Float64Array(NR + 1), h = new Float64Array(NR + 1);
+  // per column: how far the outer skin's crossing of the part line lies from the line itself, calmed along the ring
+  const calm = (jl, zc) => {
+    const D = new Float64Array(NC), g = Math.max(3, Math.round(NC / 110));
+    for (let i = 0; i < NC; i++) { let b = jl, br = -1; for (let j = 0; j < NR - 1; j++) { const a = z[j] + zo[j * NC + i], c = z[j + 1] + zo[(j + 1) * NC + i]; if ((a - zc) * (c - zc) <= 0 && a !== c) { const t = (zc - a) / (c - a), v = rho[j * NC + i] + (rho[(j + 1) * NC + i] - rho[j * NC + i]) * t; if (v > br) { br = v; b = j + t; } } } D[i] = b - jl; }
+    const m = D.map((_, i) => { const w = []; for (let e = -g; e <= g; e++) w.push(D[(i + e + NC) % NC]); w.sort((x, y) => x - y); return w[g]; });
+    return m.map((_, i) => { let a = 0; for (let e = -g; e <= g; e++) a += m[(i + e + NC) % NC]; return a / (2 * g + 1); });
+  }, dT = j1 < NR ? calm(j1 - 1, z[j1 - 1]) : null, dB = j0 > 0 ? calm(j0, z[j0]) : null;
+  for (let i = 0; i < NC; i++) {
+    R.fill(-1); for (let j = 0; j < NR; j++) { r[j] = rho[j * NC + i]; h[j] = z[j] + zo[j * NC + i]; } r[NR] = 0.05; h[NR] = f.pole[2];
+    for (let j = 0; j < NR; j++) { const a = h[j], b = h[j + 1], lo = Math.min(a, b), hi = Math.max(a, b); let q = Math.max(j0, Math.min(j, j1 - 1)); while (q > j0 && z[q - 1] >= lo) q--; while (q < j1 && z[q] < lo) q++; for (; q < j1 && z[q] <= hi; q++) { const x = hi - lo < 1e-9 ? Math.max(r[j], r[j + 1]) : r[j] + (r[j + 1] - r[j]) * (z[q] - a) / (b - a); if (x > R[q]) R[q] = x; } }
+    for (let j = j0; j < j1; j++) { rho[j * NC + i] = R[j] > 0 ? R[j] : rho[j * NC + i]; zo[j * NC + i] = 0; }
+    // crown and underside start where the flank's skin crosses their edge, so no flat band shows along the line between the parts
+    const take = (j, s) => { s = Math.max(0, Math.min(NR - 1, s)); const q = Math.min(NR - 2, s | 0), t = s - q; rho[j * NC + i] = r[q] + (r[q + 1] - r[q]) * t; zo[j * NC + i] = h[q] + (h[q + 1] - h[q]) * t - z[j]; };
+    if (j1 < NR) { const d = dT[i], len = Math.min(NR - j1, 10 + 3.2 * Math.abs(d)); if (Math.abs(d) < 0.3 * len) for (let j = j1; j < j1 + len && j < NR; j++) take(j, j + d * (1 - sstep(0, 1, (j - j1 + 1) / len))); }
+    if (j0 > 0) { const d = dB[i], len = Math.min(j0, 10 + 3.2 * Math.abs(d)); if (Math.abs(d) < 0.3 * len) for (let j = j0 - 1; j > j0 - len && j >= 0; j--) take(j, j + d * (1 - sstep(0, 1, (j0 - j) / len))); }
+    if (j1 < NR) for (let j = j1; j < NR; j++) { const m = z[j1 - 1] + 0.02 * (j - j1 + 1); if (z[j] + zo[j * NC + i] < m) { zo[j * NC + i] = m - z[j]; rho[j * NC + i] = Math.min(rho[j * NC + i], rho[(j1 - 1) * NC + i]); } }
+    if (j0 > 0) for (let j = j0 - 1; j >= 0; j--) { const m = z[j0] - 0.02 * (j0 - j); if (z[j] + zo[j * NC + i] > m) { zo[j * NC + i] = m - z[j]; rho[j * NC + i] = Math.min(rho[j * NC + i], rho[j0 * NC + i]); } }
+  }
+}
+// Where a floret stands out over the one below, the ring steps from one to the other: calm that step along the ring, or it shows as fine rays
+function calmLedges(f) {
+  const { NC, NR, rho } = f, c = f._caps, j0 = c ? c.jBot + 1 : 0, j1 = c ? c.jTop : NR, sp = TAU * f.Wh / NC;
+  for (let pass = 0; pass < 2; pass++) { const o = Float64Array.from(rho);
+    for (let j = j0 + 1; j < j1 - 1; j++) for (let i = 0; i < NC; i++) { const q = j * NC + i, w = sstep(1.5 * sp, 5 * sp, Math.max(Math.abs(o[q] - o[q - NC]), Math.abs(o[q] - o[q + NC]))); if (w > 0) { const l = j * NC + (i + NC - 1) % NC, r = j * NC + (i + 1) % NC; rho[q] += w * ((o[l] + 2 * o[q] + o[r]) / 4 - o[q]); } } }
+}
+function releaseSides(f, N, sigRow, phi0, apply, step) { // returns the mean depth of the filling
+  const { NC, NR, rho, phi } = f, c = f._caps, j0 = c ? c.jBot + 1 : 0, j1 = c ? c.jTop : NR, sl = TAU / N, g = 0.35 * Math.PI / 180; let add = 0, cnt = 0;
+  const off = new Float64Array(NC), S = new Float64Array(NC), part = new Int16Array(NC), mid = new Int32Array(N);
+  let keyRow = null;
+  for (let j = j0; j < j1; j += step) {
+    const row = sigRow ? sigRow[j] : null;
+    if (j === j0 || row && keyRow !== row) { const sig = row || Array.from({ length: N }, (_, q) => phi0 + q * sl), best = new Float64Array(N).fill(9);
+      for (let i = 0; i < NC; i++) { const q = partOf(phi[j * NC + i], sig), d = wrapPi(phi[j * NC + i] - (phi0 + (q + 0.5) * sl)); part[i] = q; off[i] = d; S[i] = Math.sin(Math.min(Math.PI / 2, Math.abs(d) + g)); if (Math.abs(d) < best[q]) { best[q] = Math.abs(d); mid[q] = i; } } keyRow = row; }
+    const o = j * NC;
+    for (let pass = apply ? 0 : 2; pass < 3; pass++) for (let q = 0; q < N; q++) for (const dir of [1, -1]) { let i = mid[q], x = rho[o + i] * S[i]; for (let n = 1; n < NC; n++) { const ii = (i + dir + NC) % NC; const over = part[ii] !== q; if (over && !apply) break; if (over) { const y = Math.min(Math.PI / 2, Math.abs(wrapPi(phi[o + ii] - (phi0 + (q + 0.5) * sl))) + g), w = x / Math.sin(y); if (rho[o + ii] < w) rho[o + ii] = w; break; } i = ii; const y = rho[o + i] * S[i]; cnt++; if (y < x) { add += (x - y) / S[i]; if (apply) rho[o + i] = x / S[i]; } else x = y; } }
+  }
+  return add / Math.max(1, cnt);
+}
+function analyzeGrown(f) {
+  const p = f.p, S0 = surfaceInfo(f, true); f._caps = p.moldCaps === false ? null : findCaps(f, S0, 0.8, 0.8);
+  const c = f._caps, caps = c ? (c.jTop < f.NR ? 1 : 0) + (c.jBot >= 0 ? 1 : 0) : 0, fixed = p.moldMode === 'fixed';
+  const raw = surfaceInfo(f), table = [], step = Math.max(3, Math.round(f.NR / 90)), on = p.noUndercut !== false;
+  outerSkin(f); if (p.floret) calmLedges(f);
+  if (!c || c.jTop >= f.NR) { const t = f.NR - 1; let m = 0; for (let i = 0; i < f.NC; i++) m = Math.max(m, f.rho[t * f.NC + i]); f.pole[2] = Math.max(f.pole[2], f.z[t] + 0.25 * m + 0.05); for (let i = 0; i < f.NC; i++) for (let j = t - 1; j > f.NR * 0.98; j--) f.rho[j * f.NC + i] = Math.max(f.rho[j * f.NC + i], f.rho[(j + 1) * f.NC + i] + 0.004); } // a pointed crown closes between the side parts
+  if (on) releaseCaps(f);
+  const nMax = fixed ? Math.round(p.moldParts) : Math.max(3, Math.min(5, Math.round(p.moldMax) - caps)), nMin = fixed ? nMax : 3;
+  for (let N = nMin; N <= nMax; N++) { let best = { fill: Infinity }; const m = fixed ? 1 : 10; for (let a = 0; a < m; a++) { const ph = fixed ? p.seamRotation * Math.PI / 180 : a / m * TAU / N, v = releaseSides(f, N, null, ph, false, step); if (v < best.fill) best = { N, phi0: ph, fill: v, lock: 0 }; } table.push(best); }
+  const mn = Math.min(...table.map(t => t.fill)), pick = table.find(t => t.fill <= mn * 1.12 + 0.01), seams = seamRows(f, S0, pick.N, pick.phi0, p.seamMode === 'curved');
+  const before = classify(f, raw, seams).lockPct; let added = 0, released = 0;
+  if (on) { added = releaseSides(f, pick.N, seams.sig, pick.phi0, true, 1); released = 1; }
+  let S = surfaceInfo(f), cls = classify(f, S, seams);
+  if (on) for (let it = 0; it < 6 && cls.lockPct > 0; it++) { // last specks, where two rules meet
+    const { NC, NR, rho, zo } = f, W = new Uint8Array(NR * NC); for (let q = 0; q < W.length; q++) if (cls.state[q] === 2) { const j = q / NC | 0, i = q % NC; for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) if (j + a >= 0 && j + a < NR) W[(j + a) * NC + (i + b + NC) % NC] = 1; }
+    const r2 = Float64Array.from(rho), z2 = Float64Array.from(zo); for (let q = 0; q < W.length; q++) if (W[q]) { const j = q / NC | 0, i = q % NC, l = j * NC + (i + NC - 1) % NC, r = j * NC + (i + 1) % NC, u = Math.min(NR - 1, j + 1) * NC + i, d = Math.max(0, j - 1) * NC + i; r2[q] = (rho[l] + rho[r] + rho[u] + rho[d] + 2 * rho[q]) / 6; z2[q] = (zo[l] + zo[r] + zo[u] + zo[d] + 2 * zo[q]) / 6; }
+    rho.set(r2); zo.set(z2); releaseCaps(f); releaseSides(f, pick.N, seams.sig, pick.phi0, true, 1); S = surfaceInfo(f); cls = classify(f, S, seams);
+  }
+  let mz = f.pole[2]; for (let i = 0; i < f.zo.length; i++) mz = Math.max(mz, f.z[i / f.NC | 0] + f.zo[i]); f.H = mz;
+  f.marks = p.seamMarks === false ? null : seams.sig[0].slice();
+  return { table, seams, ...cls, before, added, released, S, caps: c };
+}
 // Builds the positive form in PRINT millimetres (fired size / (1 - shrink)).
 function buildForm(p, NC = 160, NR = 170) {
   const k = 1 / (1 - p.shrink / 100);
@@ -1036,22 +1484,26 @@ function buildForm(p, NC = 160, NR = 170) {
   const sbA = (p.stemBend || 0) * FS.sl * H, sbD = (p.stemDir || 0) * Math.PI / 180, tilt = Math.tan(clamp(p.stemTilt || 0, 0, 40) * Math.PI / 180) * FS.sl * H;
   const ctr = t => { const u = FS.sl > 0 ? Math.max(0, (t - FS.tb) / FS.sl) : 0, b = sbA * u * u + tilt * u; return [lean * t * t * Math.cos(ld) + b * Math.cos(sbD), lean * t * t * Math.sin(ld) + b * Math.sin(sbD)]; };
   // rows spaced by meridian arc length
-  const M = 2000, cum = new Float64Array(M + 1); let prev = [rad(0), 0];
-  for (let i = 1; i <= M; i++) { const t = i / M, pt = [rad(t), t * H]; cum[i] = cum[i - 1] + Math.hypot(pt[0] - prev[0], pt[1] - prev[1]); prev = pt; }
+  const M = grown(p) ? 6000 : 2000, cum = new Float64Array(M + 1), tOf = grown(p) ? x => 1 - Math.pow(1 - x / M, 4) : x => x / M; let prev = [rad(0), 0]; // grown heads: fine steps at the pole, or the crown would end in a small flat disc
+  for (let i = 1; i <= M; i++) { const t = tOf(i), pt = [rad(t), t * H]; cum[i] = cum[i - 1] + Math.hypot(pt[0] - prev[0], pt[1] - prev[1]); prev = pt; }
   const ts = new Float64Array(NR); let ii = 0;
   for (let j = 0; j < NR; j++) {
     const target = cum[M] * j / NR;
     while (ii < M && cum[ii + 1] < target) ii++;
     const f = (target - cum[ii]) / Math.max(1e-9, cum[ii + 1] - cum[ii]);
-    ts[j] = (ii + f) / M;
+    ts[j] = tOf(ii + f);
   }
   if (FS.seat) ts[NR - 1] = 1; // the last ring is the rim of the flat seat
   const field = buildField(p, FS);
   const rho = new Float64Array(NR * NC), phi = new Float64Array(NR * NC), cx = new Float64Array(NR), cy = new Float64Array(NR), z = new Float64Array(NR);
-  const FN = fineSkin(p), arcTot = cum[M] / k, rho0 = FN ? new Float64Array(NR * NC) : null, zo = FN ? new Float64Array(NR * NC) : null;
+  const G2 = grown(p) ? growHead(p, rad, k, cum[M] / k, NC, p.growRes) : null;
+  const FN = G2 ? null : fineSkin(p), arcTot = cum[M] / k, rho0 = FN || G2 ? new Float64Array(NR * NC) : null, zo = FN || G2 ? new Float64Array(NR * NC) : null;
   for (let j = 0; j < NR; j++) {
     const t = ts[j], rb = rad(t), c = ctr(t); cx[j] = c[0]; cy[j] = c[1]; z[j] = t * H;
-    let fw = 0, nr = 1, nz = 0;
+    let fw = 0, nr = 1, nz = 0, gr = 0, gz = 0;
+    if (G2) { // grown relief: along the true normal; analyzeGrown then reads the outer skin so that every ring releases
+      const sArc = arcTot * j / NR, dt = 1e-3, dr = (rad(Math.min(1, t + dt)) - rad(Math.max(0, t - dt))), dz = (Math.min(1, t + dt) - Math.max(0, t - dt)) * H, ln = Math.max(1e-9, Math.hypot(dr, dz)), n1 = dz / ln, n2 = -dr / ln, q = sArc - FS.hs * 0.9; fw = sstep(0, 0.09 * arcTot + 4, q) * k; gr = n1; gz = n2;
+    }
     if (FN) { // fine skin weight for this ring: body only, faded near the base and the top. It moves the surface along its true normal (radial and vertical)
       const sArc = arcTot * j / NR, dt = 1e-3, dr = (rad(Math.min(1, t + dt)) - rad(Math.max(0, t - dt))), dz = (Math.min(1, t + dt) - Math.max(0, t - dt)) * H, ln = Math.max(1e-9, Math.hypot(dr, dz));
       nr = dz / ln; nz = -dr / ln;
@@ -1061,7 +1513,8 @@ function buildForm(p, NC = 160, NR = 170) {
     for (let i = 0; i < NC; i++) {
       const th = i / NC * TAU; let R = rb * Math.exp(sampleField(field, th, t));
       if (rho0) rho0[j * NC + i] = Math.hypot(R * Math.cos(th), R * Math.sin(th) * p.depthRatio);
-      if (fw > 0) { const dv = fw * FN.fn((c[0] + R * Math.cos(th)) / k, (c[1] + R * Math.sin(th) * p.depthRatio) / k, z[j] / k, th, t / Math.max(1e-6, FS.tb), R / k); R = Math.max(0.05, R + dv * nr); zo[j * NC + i] = dv * nz; }
+      if (FN && fw > 0) { const dv = fw * FN.fn((c[0] + R * Math.cos(th)) / k, (c[1] + R * Math.sin(th) * p.depthRatio) / k, z[j] / k, th, t / Math.max(1e-6, FS.tb), R / k); R = Math.max(0.05, R + dv * nr); zo[j * NC + i] = dv * nz; }
+      if (gr || gz) { const dv = fw * G2.sample(arcTot * (1 - j / NR), th); R = Math.max(0.05, R + dv * gr); zo[j * NC + i] = dv * gz; }
       const x = R * Math.cos(th), y = R * Math.sin(th) * p.depthRatio;
       let a = Math.atan2(y, x); if (i === 0) a = wrapPi(a); else { while (a < last) a += TAU; }
       last = a; phi[j * NC + i] = a; rho[j * NC + i] = Math.hypot(x, y);
@@ -1108,7 +1561,8 @@ function buildForm(p, NC = 160, NR = 170) {
   form.spareR = Math.min(want, minR * 0.92); form.spareClamped = want > minR * 0.92;
   form.spareH = Math.max(8, p.spareHeight);
   form.baseMinR = minR;
-  if (p.floret && p.floretPieces > 0 && !p._full && !p._stem) form.full = buildForm({ ...p, _full: true }, NC, NR);
+  form.G2 = G2;
+  if (!G2 && p.floret && p.floretPieces > 0 && !p._full && !p._stem) form.full = buildForm({ ...p, _full: true }, NC, NR);
   return form;
 }
 
@@ -1117,13 +1571,14 @@ function buildForm(p, NC = 160, NR = 170) {
 function surfaceInfo(f, base) {
   const { NC, NR, phi, cx, cy, z } = f, rho = base && f.rho0 ? f.rho0 : f.rho, zo = base ? null : f.zo;
   const al = new Float64Array(NR * NC), hz = new Float64Array(NR * NC), w = new Float64Array(NR * NC), vz = new Float64Array(NR * NC);
-  const X = (j, i) => cx[j] + rho[j * NC + i] * Math.cos(phi[j * NC + i]), Y = (j, i) => cy[j] + rho[j * NC + i] * Math.sin(phi[j * NC + i]), Z = (j, i) => z[j] + (zo ? zo[j * NC + i] : 0);
+  const XA = new Float64Array(NR * NC), YA = new Float64Array(NR * NC), ZA = new Float64Array(NR * NC), X = (j, i) => XA[j * NC + i], Y = (j, i) => YA[j * NC + i], Z = (j, i) => ZA[j * NC + i];
+  for (let j = 0; j < NR; j++) for (let i = 0; i < NC; i++) { const q = j * NC + i; XA[q] = cx[j] + rho[q] * Math.cos(phi[q]); YA[q] = cy[j] + rho[q] * Math.sin(phi[q]); ZA[q] = z[j] + (zo ? zo[q] : 0); }
   for (let j = 0; j < NR; j++) for (let i = 0; i < NC; i++) {
     const a = (i + NC - 1) % NC, b = (i + 1) % NC;
     const tx = X(j, b) - X(j, a), ty = Y(j, b) - Y(j, a), tz = Z(j, b) - Z(j, a);
     const ja = Math.max(0, j - 1), jb = Math.min(NR - 1, j + 1), top = jb === j && j === NR - 1;
     const mx = (top ? f.pole[0] : X(jb, i)) - X(ja, i), my = (top ? f.pole[1] : Y(jb, i)) - Y(ja, i), mz = (top ? f.pole[2] : Z(jb, i)) - Z(ja, i);
-    const nx = ty * mz - tz * my, ny = tz * mx - tx * mz, nzz = tx * my - ty * mx, nh = Math.hypot(nx, ny), nl = Math.max(1e-12, Math.hypot(nh, nzz));
+    const nx = ty * mz - tz * my, ny = tz * mx - tx * mz, nzz = tx * my - ty * mx, nh = Math.sqrt(nx * nx + ny * ny), nl = Math.max(1e-12, Math.sqrt(nh * nh + nzz * nzz));
     al[j * NC + i] = Math.atan2(ny, nx); // outward normal (horizontal direction)
     hz[j * NC + i] = nh / nl; vz[j * NC + i] = nzz / nl;
     w[j * NC + i] = nl / 2 / Math.max(1, jb - ja);
@@ -1245,17 +1700,18 @@ function adaptForm(f, seams) {
 }
 
 // horizontal parting rings: a top cap part pulls up, a base part pulls down, where the head is flatter than about 40 degrees
-function findCaps(f, S0) {
+function findCaps(f, S0, up = 0.55, dn = 0.6) {
   const { NC, NR } = f, m = new Float64Array(NR);
   // which sign of vz points outward: the top row must face up
   const sgn = 1; // rows run counter-clockwise and upward, so the cross product already points outward
   for (let j = 0; j < NR; j++) { let s = 0, mn = 1; for (let i = 0; i < NC; i++) { const v = S0.vz[j * NC + i] * sgn; s += v; } m[j] = s / NC; }
-  let jTop = NR - 1; while (jTop > 1 && m[jTop - 1] > 0.55) jTop--; // the last row (next to the pole) is ignored: its normal is unreliable
-  let jBot = -1; for (let j = 0; j < NR / 2; j++) if (m[j] < -0.6) jBot = j;
+  let jTop = NR - 1; while (jTop > 1 && m[jTop - 1] > up) jTop--; // the last row (next to the pole) is ignored: its normal is unreliable
+  let jBot = -1; for (let j = 0; j < NR / 2; j++) if (m[j] < -dn) jBot = j;
   if (jTop > NR - 4) jTop = NR; // too small to bother
   return { jTop, jBot, sgn };
 }
 function analyze(f) {
+  if (f.G2) return analyzeGrown(f);
   if (f.zo) {
     const S0 = surfaceInfo(f, true);
     f._caps = f.p.moldCaps === false ? null : findCaps(f, S0);
@@ -1567,6 +2023,23 @@ const V = {
     height: 150, width: 160, profile: [0.5, 0.75, 0.94, 1, 0.98, 0.9, 0.78], domeStart: 0.55, crown: 2.6, stalkD: 34, stalkH: 22, baseRound: 0.3,
     leaves: 0, floret: 3, floretPieces: 10, floretGap: 30, floretMm: 18, floretLevels: 2, curdFrom: 0.2, beadMm: 1.1, budGap: 1.9, irregular: 0.14 } },
 };
+// settings for the grown leaves (eng 2), on top of the ones above
+const heads = { eng: 2, leafDiv: 137.5, moldMax: 7, floretPieces: 0, areoleGap: 5.5, wrinkleMm: 0, leafReachIn: 1.5, leafPeak: 0.58, leafRound: 0.42, leafVar: 0.7, ribTaper: 0.8 };
+const V2 = {
+  green: { ...heads, leaves: 9, leafSpan: 0.92, leafReach: 0.8, leafSpiral: 16, leafStep: 1.5, ribW: 15, ribMm: 4.2, veinMm: 1.9, veinW: 3.4, veinGap: 27, veinAngle: 58, veinCurve: 0.55, veinBranch: 0.65, veinWiggle: 0.5, netMm: 0.16, netGap: 11, quiltMm: 1.1, billowMm: 4, edgeMm: 3, edgeGap: 34, curlMm: 3, ruffleMm: 0.6, ruffleGap: 26, wrapN: 2, wrapLift: 12 },
+  red: { ...heads, leaves: 10, leafSpan: 1, leafReach: 0.74, leafSpiral: 22, leafStep: 1.1, ribW: 11, ribMm: 2.8, veinMm: 1.05, veinW: 2.5, veinGap: 25, veinAngle: 60, veinCurve: 0.5, veinBranch: 0.6, netMm: 0.12, netGap: 11, quiltMm: 0.5, billowMm: 2.4, edgeMm: 1.6, edgeGap: 38, curlMm: 1.6, wrapN: 0, wrapLift: 9 },
+  savoy: { ...heads, leaves: 9, leafSpan: 0.95, leafReach: 0.74, leafSpiral: 16, leafStep: 1.7, ribW: 14, ribMm: 4, veinMm: 2.1, veinW: 3, veinGap: 25, veinAngle: 58, veinCurve: 0.5, veinBranch: 0.8, veinWiggle: 0.6, netMm: 0.25, netGap: 10, blisterMm: 3, blisterGap: 10.5, areoleGap: 10.5, quiltMm: 0.8, billowMm: 4, edgeMm: 3, edgeGap: 24, curlMm: 3.4, ruffleMm: 1.6, ruffleGap: 17, wrapN: 2, wrapLift: 14 },
+  pointed: { ...heads, leaves: 9, leafSpan: 0.85, leafReach: 0.84, leafReachIn: 1.3, leafSpiral: 30, leafPeak: 0.55, leafRound: 0.6, leafStep: 1.4, ribW: 12, ribMm: 3.4, veinMm: 1.4, veinW: 2.8, veinGap: 25, veinAngle: 44, veinCurve: 0.6, netMm: 0.14, netGap: 11, quiltMm: 0.9, billowMm: 3, edgeMm: 2.4, edgeGap: 36, curlMm: 2.6, wrapN: 2, wrapLift: 10 },
+  drumhead: { ...heads, leaves: 10, leafSpan: 0.95, leafReach: 0.72, leafSpiral: 14, leafStep: 1.5, ribW: 16, ribMm: 4, veinMm: 1.7, veinW: 3.4, veinGap: 28, veinAngle: 62, veinCurve: 0.45, netMm: 0.16, netGap: 12, quiltMm: 1, billowMm: 4, edgeMm: 3, edgeGap: 40, curlMm: 2.6, wrapN: 2, wrapLift: 12 },
+  brussels: { ...heads, leaves: 8, leafSpan: 1, leafReach: 0.72, leafReachIn: 1.55, leafSpiral: 14, leafStep: 0.65, ribW: 4.2, ribMm: 1.1, veinMm: 0.42, veinW: 1, veinGap: 8, veinAngle: 56, veinCurve: 0.5, netMm: 0.05, netGap: 5, areoleGap: 2.6, quiltMm: 0.22, billowMm: 0.5, edgeMm: 0.5, edgeGap: 12, curlMm: 0.7, irregular: 0 },
+  napa: { ...heads, leaves: 9, leafSpan: 0.78, leafReach: 0.86, leafReachIn: 1.22, leafSpiral: 5, leafPeak: 0.72, leafRound: 0.42, leafBase: 86, leafStep: 1.7, ribW: 46, ribMm: 3.6, ribFlat: 0.8, ribTaper: 0.95, striae: 0.012, veinMm: 1.25, veinW: 2.4, veinGap: 19, veinAngle: 34, veinCurve: 0.7, veinBranch: 0.9, veinWiggle: 0.6, netMm: 0.2, netGap: 9, blisterMm: 1.7, blisterGap: 8.5, areoleGap: 8.5, blisterFrom: 0.42, quiltMm: 0.7, billowMm: 2.2, edgeMm: 3, edgeGap: 18, ruffleMm: 1.5, ruffleGap: 17, ruffleReach: 18, curlMm: 2, irregular: 0.08 },
+  bokchoy: { ...heads, profile: [1, 1, 0.85, 0.74, 0.87, 1, 0.86], leaves: 7, leafVar: 0.5, leafSpan: 0.82, leafReach: 0.74, leafReachIn: 1.22, leafSpiral: 3, leafPeak: 0.5, leafRound: 0.45, bladeFrom: 0.46, leafBase: 78, leafStep: 3, ribW: 60, ribMm: 4.6, ribFlat: 0.6, ribTaper: 1, striae: 0.004, veinMm: 1.3, veinW: 2.2, veinGap: 18, veinAngle: 50, veinCurve: 0.5, veinBranch: 0.7, netMm: 0.13, netGap: 9, quiltMm: 1.2, billowMm: 3, edgeMm: 2.2, edgeGap: 32, curlMm: 4, ruffleMm: 0.6, ruffleGap: 30, irregular: 0.05 },
+  kale: { ...heads, rosette: true, height: 135, profile: [0.42, 0.74, 0.93, 1, 0.97, 0.88, 0.76], domeStart: 0.45, crown: 2.3, leaves: 30, leafSpan: 0.74, leafReach: 0.74, leafSpiral: 12, leafPeak: 0.68, leafRound: 0.4, leafStep: 1.9, ribW: 8, ribMm: 2.6, veinMm: 1.3, veinW: 2.1, veinGap: 17, veinAngle: 48, veinCurve: 0.5, veinBranch: 0.9, netMm: 0.15, netGap: 8, blisterMm: 0.5, blisterGap: 8, areoleGap: 8, blisterFrom: 0.2, quiltMm: 0.9, billowMm: 2.4, edgeMm: 3, edgeGap: 16, fringeMm: 1.5, ruffleMm: 5, ruffleGap: 13, ruffleReach: 17, curlMm: 3, irregular: 0.08 },
+  cauliflower: { ...heads, leaves: 7, leafSpan: 0.6, leafReach: 0.52, leafReachIn: 1.12, leafVar: 0.9, leafSpiral: 8, leafPeak: 0.5, leafRound: 0.6, leafStep: 2, ribW: 20, ribMm: 5, veinMm: 1.7, veinW: 3, veinGap: 25, veinAngle: 48, veinCurve: 0.5, netMm: 0.16, netGap: 11, quiltMm: 1, billowMm: 4, edgeMm: 4, edgeGap: 30, curlMm: 4, ruffleMm: 1.4, ruffleGap: 24, floretGap: 38, floretMm: 11, curdFrom: 0.42, beadMm: 1.1 },
+  romanesco: { ...heads, leaves: 6, leafSpan: 0.6, leafReach: 0.3, leafReachIn: 1.15, leafSpiral: 8, leafPeak: 0.5, leafRound: 0.6, leafStep: 1.8, ribW: 14, ribMm: 3.6, veinMm: 1.4, veinW: 2.6, veinGap: 22, veinAngle: 48, netMm: 0.14, netGap: 10, quiltMm: 0.8, billowMm: 3, edgeMm: 3, edgeGap: 26, curlMm: 3, ruffleMm: 1, ruffleGap: 20, floretGap: 42, floretMm: 23, curdFrom: 0.2, irregular: 0 },
+  broccoli: { ...heads, leaves: 0, floretGap: 34, floretMm: 13, curdFrom: 0.24, beadMm: 1.25, budGap: 2.3, irregular: 0.1 },
+};
+for (const k in V2) Object.assign(V[k].p, V2[k]);
 const GROUPS = ['Heading cabbages', 'Chinese cabbages', 'Kales', 'Flowering heads'];
 function params(k, D) {
   const v = V[k]; if (!v) return null;
@@ -1626,10 +2099,39 @@ const TYPES = {
   cauliflower: { label: 'Cauliflower wrapper leaf', p: { length: 300, width: 150, petLen: 70, petW: 30, peak: 0.55, round: 1, cordate: 0, ribW: 26, ribMm: 8, veinMm: 2, veinW: 3, veinGap: 26, veinAngle: 50,
     edgeMm: 4, edgeGap: 45, ruffleMm: 2, ruffleGap: 30, cup: 26, lift: 28 } },
 };
-function params(k) { const t = TYPES[k] || TYPES.cabbage; return Object.assign({}, DEFAULTS, t.p, { leafType: k }); }
+// settings for grown leaves (eng 2): real branching veins, blade held down by them, rim down to half a millimetre
+const G0 = { eng: 2, thick: 3, ribTaper: 0.8, netMm: 0.16, netGap: 11, areoleGap: 5.5, quiltMm: 1.1, billowMm: 5, veinTop: -0.4, veinBranch: 0.65, foldMm: 5 };
+const T2 = {
+  cabbage: { ribW: 17, ribMm: 5, veinMm: 2, veinW: 3.4, veinGap: 27, veinAngle: 58, edgeMm: 3.5, edgeGap: 34, ruffleMm: 1.8, ruffleGap: 26, round: 0.42 },
+  savoy: { ribW: 16, ribMm: 5, veinMm: 2.2, veinW: 3, veinGap: 25, blisterMm: 3.2, blisterGap: 10.5, areoleGap: 10.5, netMm: 0.25, quiltMm: 0.8, edgeMm: 3.5, edgeGap: 24, ruffleMm: 2.6, ruffleGap: 18, round: 0.42, veinBranch: 0.8 },
+  red: { ribW: 14, ribMm: 4, veinMm: 1.4, veinW: 2.6, veinGap: 25, quiltMm: 0.7, edgeMm: 2, edgeGap: 38, ruffleMm: 1, ruffleGap: 28, billowMm: 4 },
+  napa: { ribW: 60, ribMm: 5, ribTaper: 0.95, ribFlat: 0.8, striae: 0.015, veinMm: 1.5, veinW: 2.4, veinGap: 19, veinAngle: 36, veinCurve: 0.7, veinBranch: 0.9, blisterMm: 2, blisterGap: 8.5, areoleGap: 8.5, blisterFrom: 0.35, ruffleMm: 4, ruffleGap: 19, edgeMm: 4, edgeGap: 18, fringeMm: 0.6 },
+  bokchoy: { ribW: 40, ribMm: 7, ribTaper: 1, ribFlat: 0.2, striae: 0.012, veinMm: 1.2, veinW: 2, veinGap: 17, quiltMm: 1, edgeMm: 1.6, edgeGap: 32, ruffleMm: 0.8, ruffleGap: 24, billowMm: 3 },
+  kale: { width: 150, lobes: 6, lobeDepth: 0.35, ribW: 12, ribMm: 5, veinMm: 1.5, veinW: 2.2, veinGap: 19, blisterMm: 0.8, blisterGap: 8, areoleGap: 8, ruffleMm: 7, ruffleGap: 13, ruffleReach: 17, fringeMm: 1.8, edgeMm: 3, edgeGap: 14, billowMm: 5 },
+  lacinato: { ribW: 10, ribMm: 4.5, veinMm: 1.5, veinW: 2, veinGap: 15, blisterMm: 2.8, blisterGap: 7, areoleGap: 7, netMm: 0.25, ruffleMm: 1.6, ruffleGap: 13, edgeMm: 1.5, edgeGap: 14, billowMm: 3, quiltMm: 0.8 },
+  ornamental: { ribW: 11, ribMm: 4, veinMm: 1.6, veinW: 2.2, veinGap: 17, blisterMm: 0.5, blisterGap: 8, areoleGap: 8, ruffleMm: 6, ruffleGap: 13, ruffleReach: 17, fringeMm: 1.4, edgeMm: 3, edgeGap: 16 },
+  brussels: { ribW: 4.6, ribMm: 1.3, veinMm: 0.5, veinW: 1, veinGap: 8, netMm: 0.05, netGap: 5, areoleGap: 2.6, quiltMm: 0.25, billowMm: 1, edgeMm: 0.6, ruffleMm: 0.4, ruffleGap: 9, thick: 1.8, foldMm: 1 },
+  cauliflower: { ribW: 22, ribMm: 7, veinMm: 2, veinW: 3, veinGap: 25, veinAngle: 48, edgeMm: 5, edgeGap: 30, ruffleMm: 3, ruffleGap: 26, billowMm: 6 },
+};
+function params(k) { const t = TYPES[k] || TYPES.cabbage; return Object.assign({}, DEFAULTS, t.p, typeof GROW !== 'undefined' ? { ...G0, ...(T2[k] || T2.cabbage) } : {}, { leafType: k }); }
+function grownModel(q, res) {
+  const L = clamp(q.length, 20, 600), Wm = clamp(q.width, 10, 600) / 2, salt = (q.lSeed || 1) * 131 + 7, D2R = Math.PI / 180, EDGE = Math.min(0.5, q.thick * 0.3);
+  const T = GROW.leaf({ res: clamp(Math.max(L, 2 * Wm) / 430, 0.16, 0.6) / Math.min(1.35, Math.max(0.5, res)), seed: q.lSeed || 1, L, W: 2 * Wm, peak: q.peak, round: q.round, pet: q.petLen / L, petW: q.petW, cordate: q.cordate, edgeMm: q.edgeMm, edgeGap: q.edgeGap, lobes: q.lobes, lobeDepth: q.lobeDepth, fringe: q.fringeMm || 0, ribW: q.ribW, ribMm: q.ribMm, ribFlat: q.ribFlat, ribTaper: q.ribTaper, striae: q.striae, veinMm: q.veinMm, veinW: q.veinW, veinGap: q.veinGap, veinAngle: q.veinAngle, veinCurve: q.veinCurve, veinBranch: q.veinBranch, veinWiggle: q.veinWiggle, netMm: q.netMm, netGap: q.netGap, areoleGap: q.areoleGap, blisterMm: q.blisterMm, blisterGap: q.blisterGap, blisterFrom: q.blisterFrom, quiltMm: q.quiltMm, billowMm: q.billowMm, wrinkleMm: 0, ruffleMm: q.ruffleMm, ruffleGap: q.ruffleGap, ruffleReach: q.ruffleReach || 0 });
+  const w1 = u => T.hw(clamp(u, 0, 1), 1), w2 = u => T.hw(clamp(u, 0, 1), 2), Wof = u => Math.max(0.35, (w1(u) + w2(u)) / 2), mid = u => (w1(u) - w2(u)) / 2, O = T.out;
+  const ymid = u => mid(u) + (q.bend || 0) * Math.max(0, u) * Math.max(0, u);
+  const zc = (u, s) => { if (u <= 0) return 0; const x = s + mid(u), y = u * L; return (q.cup || 0) * Math.pow(Math.abs(x) / Wm, 2) * sstep(0, 0.25, u) + (q.lift || 0) * u * u + (q.curl || 0) * Math.pow(sstep(0.6, 1, u), 2) + Math.tan((q.twist || 0) * D2R * u) * x + (q.foldMm || 0) * vnoise(x / (0.62 * Wm) + 3, y / (0.42 * L), salt + 3) * sstep(0.1, 0.45, u) * sstep(0.1, 0.75, Math.abs(x) / Wm); };
+  function faces(u, s) {
+    const W = Wof(u), x = s + mid(u), y = clamp(u, 0, 0.999) * L, ok = GROW.read(T, x, y), D = ok ? Math.max(0, Math.min(O[2], u <= 0 ? 99 : W - Math.abs(s) + 0.01)) : 0, V = ok ? O[0] : 0, b = sstep(0, 0.12, u) * (1 - Math.exp(-(D + 2) / 5));
+    const z0 = zc(u, s) + (ok && u > 0 ? O[1] * b + O[3] * q.ruffleMm : 0), body = u <= 0 ? 1 : 1 - Math.exp(-D / (q.thick * 2.2)) * sstep(0, 0.06, u), tE = EDGE + (q.thick - EDGE) * body;
+    const rb = Math.max(0.6, q.ribW / 2 * GROW.ribTaper(q, clamp(u, 0, 1))), xr = Math.abs(x - T.mx(y)) / rb, onRib = 1 - sstep(0.7, 1.3, xr);
+    return { z0, W, top: tE / 2 + (q.ribTop || 0) * onRib * (1 - 0.7 * clamp(u, 0, 1)) * body + (q.veinTop || 0) * V * (1 - onRib) * body, bot: -tE / 2 - V * (0.15 + 0.85 * body) };
+  }
+  return { L, Wm, up: q.petLen / L, pw: Math.max(2, q.petW) / 2, Wof, ymid, faces, zc };
+}
 
 // geometry of the leaf in fired mm: outline, mid surface, top and bottom relief
-function model(q) {
+function model(q, res = 1) {
+  if (q.eng === 2 && typeof GROW !== 'undefined') return grownModel(q, res);
   const L = clamp(q.length, 20, 600), Wm = clamp(q.width, 10, 600) / 2, up = clamp(q.petLen / L, 0, 0.7), pw = Math.max(2, q.petW) / 2;
   const uPk = clamp(q.peak, 0.15, 0.9), qq = Math.log(0.5) / Math.log(uPk), ex = clamp(q.round, 0.25, 1.5), lob = Math.round(q.lobes || 0), lobD = clamp(q.lobeDepth || 0, 0, 0.9);
   const D2R = Math.PI / 180, vA = clamp(q.veinAngle, 10, 85) * D2R, cotA = 1 / Math.tan(vA), sinA = Math.sin(vA), cosA = Math.cos(vA), salt = (q.lSeed || 1) * 131 + 7;
@@ -1693,15 +2195,23 @@ function model(q) {
 }
 // Builds the closed mesh (print mm, Z up) of the leaf with its spare, plus the parting line.
 function build(q, res = 1) {
-  const M = model(q), k = 1 / (1 - (q.shrink ?? 18) / 100), L = M.L;
+  const M = model(q, res), k = 1 / (1 - (q.shrink ?? 18) / 100), L = M.L;
   const gap = Math.max(0.55, Math.min(q.veinW / 1.6, q.blisterMm > 0 ? q.blisterGap / 6 : 9, q.ruffleMm > 0 ? q.ruffleGap / 7 : 9, 1.6)) / res;
+  const gap2 = q.eng === 2 ? clamp(Math.max(L, 2 * M.Wm) / 380, 0.16, 0.72) / res : gap;
   const us = (q.spareLen > 0 ? q.spareLen : 0.01) / k / L; // spare length is given in print mm
-  const NU = clamp(Math.ceil((1 + us) * L / gap / 2) * 2, 60, 900), NV = clamp(Math.ceil(2 * M.Wm / gap / 2) * 2 + 1, 31, 701);
-  const uOf = i => -us + (1 + us) * i / (NU - 1), vOf = j => -1 + 2 * j / (NV - 1);
+  const NU = clamp(Math.ceil((1 + us) * L / gap2 / 2) * 2, 60, 900), NV = clamp(Math.ceil(2 * M.Wm / gap2 / 2) * 2 + 1, 31, 701);
+  const ez = t => t <= 0.85 ? t * 1.0811 : 1 - 3.6036 * (1 - t) * (1 - t), uOf = i => { const u = -us + (1 + us) * i / (NU - 1); return q.eng === 2 && u > 0 ? ez(u) : u; }, vOf = j => -1 + 2 * j / (NV - 1);
   const T = new Float64Array(NU * NV * 3), B = new Float64Array(NU * NV * 3), Z0 = new Float64Array(NU * NV);
+  // a frayed or wavy rim moves only the outer columns of the mesh; inside the blade they run on calmly, so veins stay clean
+  let SL = null, SR = null;
+  if (q.eng === 2) {
+    const soft = side => { const e = new Float64Array(NU); for (let i = 0; i < NU; i++) { const u = uOf(i); e[i] = M.ymid(u) + side * M.Wof(u); } const o = new Float64Array(NU), r = Math.max(2, Math.round(7 / gap2)); for (let i = 0; i < NU; i++) { let a = 0, w = 0; for (let d = -r; d <= r; d++) { const n = Math.max(0, Math.min(NU - 1, i + d)), g = Math.exp(-4 * d * d / (r * r)); a += e[n] * g; w += g; } o[i] = a / w; } return o; };
+    SL = soft(-1); SR = soft(1);
+  }
   for (let i = 0; i < NU; i++) {
     const u = uOf(i), W = M.Wof(u), ym = M.ymid(u);
-    for (let j = 0; j < NV; j++) { const s = vOf(j) * W, F = M.faces(u, s), id = i * NV + j; Z0[id] = F.z0; T[id * 3] = u * L; T[id * 3 + 1] = ym + s; T[id * 3 + 2] = F.top; B[id * 3] = u * L; B[id * 3 + 1] = ym + s; B[id * 3 + 2] = F.bot; }
+    const eL = SL ? clamp(SL[i], (ym - W) - 0.11 * W, (ym - W) + 0.11 * W) : 0, eR = SR ? clamp(SR[i], (ym + W) - 0.11 * W, (ym + W) + 0.11 * W) : 0;
+    for (let j = 0; j < NV; j++) { const v = vOf(j), a6 = v * v * v * v * v * v, s = SL ? (eL + eR) / 2 + v * (eR - eL) / 2 + a6 * (v < 0 ? ym - W - eL : ym + W - eR) - ym : v * W, F = M.faces(u, s), id = i * NV + j; Z0[id] = F.z0; T[id * 3] = u * L; T[id * 3 + 1] = ym + s; T[id * 3 + 2] = F.top; B[id * 3] = u * L; B[id * 3 + 1] = ym + s; B[id * 3 + 2] = F.bot; }
   }
   // the vertical thickness grows where the leaf is steep, so the true thickness stays even
   for (let i = 0; i < NU; i++) for (let j = 0; j < NV; j++) {
@@ -1855,9 +2365,47 @@ function sheetMesh(O, I, NU, NV) {
   return m;
 }
 
+// grown wrapper leaves: a real leaf bent round the head. All its relief is raised along the pull direction, so both faces are
+// height fields over the parting plane and nothing can lock.
+const tipEase = t => t <= 0.85 ? t * 1.0811 : 1 - 3.6036 * (1 - t) * (1 - t); // rows crowd toward the tip, so it closes in a round line
+function build2(f, p, res, N) {
+  const G = headGrids(f), S = sampler(G), k = f.k, { NC, NR, Rm, rowArc } = G, R = GROW.rng((p.wrapSeed || 1) * 733 + 9), jr = () => R() * 2 - 1, out = [];
+  let j0 = 0; while (j0 < NR - 2 && f.z[j0] < ((p.stalkH || 0) + 2) * k) j0++;
+  let Rx = 0; for (let j = 0; j < NR; j++) Rx = Math.max(Rx, Rm[j]);
+  const Occ = new Float64Array(NR * NC).fill(-1e9), th0 = R() * TAU, x0 = [0, 0, 0], n0 = [0, 0, 0], e0 = [0], oc = [0];
+  const rowAt = a => { let lo = 0, hi = NR - 1; while (hi - lo > 1) { const m = (lo + hi) >> 1; if (rowArc[m] <= a) lo = m; else hi = m; } return lo + (a - rowArc[lo]) / Math.max(1e-6, rowArc[hi] - rowArc[lo]); };
+  for (let w = 0; w < N; w++) {
+    const thc = th0 + w * TAU / N + 0.35 * jr() * TAU / N, full = rowArc[NR - 1] - rowArc[j0], Lw0 = full * clamp((p.wrapReach ?? 0.8) * (0.82 + 0.08 * jr()), 0.2, 0.8) / k, Wh = Math.min((p.wrapWidth ?? 0.3) * Math.PI * Rx * (1 + 0.1 * jr()), 1.12 * Rx) / k;
+    // on a flat head a long leaf would bend over the crown and catch in its own mold: it stops where the head turns away from the pull
+    let Lw = Lw0; for (let tr = 0; tr < 12; tr++) {
+      const nn = [], m = [0, 0, 0]; for (let a = 0; a <= 24; a++) for (let b = -6; b <= 6; b++) { const u = a / 24, jf = rowAt(rowArc[j0] + u * Lw * k), hw = Wh * Math.sin(Math.PI * clamp(0.1 + 0.85 * u, 0, 1)), Rl = Math.max(Rm[clamp(Math.round(jf), 0, NR - 1)], (0.3 + 0.54 * sstep(0.02, 0.42, u)) * Rx); S(G.N0, 3, jf, thc + b / 6 * hw * k / Rl, n0); const nl = Math.hypot(n0[0], n0[1], n0[2]) || 1; nn.push([n0[0] / nl, n0[1] / nl, n0[2] / nl]); for (let c = 0; c < 3; c++) m[c] += n0[c] / nl; }
+      const ml = Math.hypot(m[0], m[1], m[2]); let lo = 1; for (const q of nn) lo = Math.min(lo, (q[0] * m[0] + q[1] * m[1] + q[2] * m[2]) / ml); if (lo > 0.3) break; Lw *= 0.95;
+    }
+    const T = GROW.leaf(GROW.leafSpec(p, null, Math.round(Lw), Math.round(2 * Wh), (p.wrapSeed || 1) * 11 + w, { res: clamp(Lw / 360, 0.18, 0.62) / Math.min(1.3, Math.max(0.6, res)), billowMm: p.billowMm * 1.2, ruffleMm: Math.max(p.ruffleMm, 0.01 * Lw), ruffleGap: Math.max(p.ruffleGap, Lw * 0.11), ruffleFrom: 0.22, holes: p.holes || 0, tears: 0 })), ruff = Math.max(p.ruffleMm, 0.01 * Lw);
+    const ds = clamp(Lw / 260, 0.25, 0.9) / Math.min(1.6, Math.max(0.5, res)), NU = clamp(Math.ceil(Lw / ds), 24, 520), NV = clamp(Math.ceil(2 * Wh / ds) | 1, 25, 521), n = NU * NV, B = new Float64Array(n * 3), Nn = new Float64Array(n * 3), E = new Float32Array(n), XY = new Float32Array(n * 2), hit = new Float64Array(n * 2), spin = (p.wrapSpiral || 0) * Math.PI / 180 * 0.35 * (1 + 0.4 * jr()), dir = [0, 0, 0];
+    for (let a = 0; a < NU; a++) { const u = tipEase(a / (NU - 1)), jf = rowAt(rowArc[j0] + u * Lw * k), Rl = Math.max(Rm[clamp(Math.round(jf), 0, NR - 1)], (0.3 + 0.54 * sstep(0.02, 0.42, u)) * Rx), h1 = Math.max(0.4, T.hw(u * 0.998, 1)), h2 = Math.max(0.4, T.hw(u * 0.998, 2));
+      for (let b = 0; b < NV; b++) { const v = -1 + 2 * b / (NV - 1), x = v > 0 ? v * h1 : v * h2, th = thc + spin * u + x * k / Rl, q = a * NV + b; S(G.X0, 3, jf, th, x0); S(G.N0, 3, jf, th, n0); S(G.E, 1, jf, th, e0); S(Occ, 1, jf, th, oc); const nl = Math.hypot(n0[0], n0[1], n0[2]) || 1; for (let c = 0; c < 3; c++) { B[q * 3 + c] = x0[c]; Nn[q * 3 + c] = n0[c] / nl; dir[c] += n0[c] / nl; } E[q] = Math.max(e0[0], oc[0]); XY[q * 2] = x; XY[q * 2 + 1] = u * Lw; hit[q * 2] = jf; hit[q * 2 + 1] = th; } }
+    const dl = Math.hypot(dir[0], dir[1], dir[2]), d = dir.map(x => x / dl), rad = Math.max(3, Math.round(NV / 14)), D2 = new Float32Array(n);
+    for (let a = 0; a < NU; a++) for (let b = 0; b < NV; b++) { let m = -1e9; for (let e = -rad; e <= rad; e++) m = Math.max(m, E[a * NV + clamp(b + e, 0, NV - 1)]); D2[a * NV + b] = m; }
+    for (let b = 0; b < NV; b++) for (let a = 0; a < NU; a++) { let m = -1e9; for (let e = -rad; e <= rad; e++) m = Math.max(m, D2[clamp(a + e, 0, NU - 1) * NV + b]); E[a * NV + b] = m; }
+    GROW.blur(E, NV, NU, rad * 0.7);
+    const O = new Float64Array(n * 3), I = new Float64Array(n * 3), lift = (p.wrapLift ?? 5) * k, TH = (p.wrapThick ?? 2) * k, ED = Math.min(0.5 * k, TH * 0.4), M = T.out;
+    for (let a = 0; a < NU; a++) for (let b = 0; b < NV; b++) {
+      const q = a * NV + b, u = tipEase(a / (NU - 1)), v = Math.abs(-1 + 2 * b / (NV - 1)), ok = GROW.read(T, XY[q * 2], XY[q * 2 + 1]), D = b === 0 || b === NV - 1 || !ok ? 0 : Math.max(0, M[2]), cg = clamp(Nn[q * 3] * d[0] + Nn[q * 3 + 1] * d[1] + Nn[q * 3 + 2] * d[2], 0.4, 1), body = 1 - Math.exp(-D * k / (TH * 2.2)), fade = sstep(0, 0.12, u);
+      const off = E[q] + (p.wrapGap ?? 0.8) * k, wave = ok ? (Math.max(-0.4, M[1]) * (0.3 + 0.7 * body) + M[3] * ruff) * k * fade : 0;
+      const open = lift * (sstep(0.15, 0.95, u) * (0.25 + 0.75 * v * v) + 1.1 * Math.pow(sstep(0.62, 1, u), 2)), inn = open + Math.max(-0.25 * open - 0.2 * k, wave) / cg, th = (ED + (TH - ED) * body + (ok ? M[0] * k * (0.15 + 0.85 * body) : 0)) / cg;
+      for (let c = 0; c < 3; c++) { const s0 = B[q * 3 + c] + d[c] * off / cg; I[q * 3 + c] = s0 + d[c] * inn; O[q * 3 + c] = s0 + d[c] * (inn + th); }
+      const jj = Math.round(hit[q * 2]), ix = Math.round(((hit[q * 2 + 1] / TAU * NC) % NC + NC) % NC), top = off + (inn + th) * cg; for (let e = -1; e <= 1; e++) for (let g = -1; g <= 1; g++) { const z = clamp(jj + e, 0, NR - 1) * NC + (ix + g + NC) % NC; if (top > Occ[z]) Occ[z] = top; }
+    }
+    out.push({ mesh: sheetMesh(O, I, NU, NV), dir: d, L: Lw, W: Wh * 2, n: w + 1 });
+  }
+  return out;
+}
+
 // loose wrapper leaves: separate sheets laid over the head, each one over the ones placed before it
 function build(f, p, res = 1) {
   const N = clamp(Math.round(p.wrapN || 0), 0, 6); if (!N || !FC.cabOn(p) || p.floret) return [];
+  if (p.eng === 2 && typeof GROW !== 'undefined') return build2(f, p, res, N);
   const G = headGrids(f), S = sampler(G), k = f.k, { NC, NR, Rm, rowArc } = G, CB = FC.cabbageSkin(p);
   const r = FC.rng((p.wrapSeed || 1) * 733 + 9), jr = () => r() * 2 - 1;
   let j0 = 0; while (j0 < NR - 2 && f.z[j0] < ((p.stalkH || 0) + 3) * k) j0++;
@@ -1927,7 +2475,7 @@ function mold(mesh, dir, wall = 30, opt = {}) {
       const px = x0 + i * step, py = y0 + kk * step, l1 = ((byy - cyy) * (px - cxx) + (cxx - bxx) * (py - cyy)) / den, l2 = ((cyy - ay) * (px - cxx) + (ax - cxx) * (py - cyy)) / den, l3 = 1 - l1 - l2;
       if (l1 < 0 || l2 < 0 || l3 < 0) continue;
       const z = l1 * Q[a + 2] + l2 * Q[b + 2] + l3 * Q[c + 2], id = i * NY + kk, key = id * 2 + (up ? 1 : 0), zs = seen.get(key);
-      if (zs && zs.some(q => Math.abs(q - z) < 1e-3)) continue; if (zs) zs.push(z); else seen.set(key, [z]); if (!par) hits[id]++; if (opt.dbg) { (opt.dbg[id] = opt.dbg[id] || []).push([t, up, +z.toFixed(2)]); }
+      if (zs && zs.some(q => Math.abs(q - z) < 1e-3)) continue; if (zs) zs.push(z); else seen.set(key, [z]); if (!par) hits[id]++;
       if (up) { if (z > top[id]) top[id] = z; } else if (z < bot[id]) bot[id] = z;
     }
   }
@@ -2015,20 +2563,6 @@ function florets(f) {
     const dl = Math.hypot(dx, dy, dz) || 1; let dir = bestDir(mesh, [dx / dl, dy / dl, dz / dl]);
     // flatten the floret relief toward the core only where it would catch, until nothing does
     const sepK = Math.max(1, p.floretSepMm || 5) * k, adj = new Map(); for (const t of T) for (let e = 0; e < 3; e++) { const a = J[t + e], b = J[t + (e + 1) % 3]; if (!adj.has(a)) adj.set(a, new Set()); adj.get(a).add(b); }
-    for (let it = 0; it < 0; it++) {
-      let bad = new Set();
-      for (const t of T) { const a = J[t] * 3, b = J[t + 1] * 3, c = J[t + 2] * 3, ux = Q[b] - Q[a], uy = Q[b + 1] - Q[a + 1], uz = Q[b + 2] - Q[a + 2], vx = Q[c] - Q[a], vy = Q[c + 1] - Q[a + 1], vz = Q[c + 2] - Q[a + 2], nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx, l = Math.hypot(nx, ny, nz) || 1; if ((nx * dir[0] + ny * dir[1] + nz * dir[2]) / l < 0.05) { bad.add(J[t]); bad.add(J[t + 1]); bad.add(J[t + 2]); } }
-      if (process.env.DBGR && (it === 23 || !bad.size)) console.log('it', it, 'bad', bad.size);
-      if (!bad.size) break;
-      for (let g = 0; g < 2; g++) { const nb = new Set(bad); for (const v of bad) for (const u of adj.get(v) || []) nb.add(u); bad = nb; }
-      const fac = it < 9 ? 0.5 : 0;
-      if (it >= 12) { // still folded: relax those points toward their neighbours
-        const upd = []; for (const v of bad) { const ns = adj.get(v); if (!ns || !ns.size) continue; let x = 0, y = 0, z = 0; for (const u of ns) { x += Q[u * 3]; y += Q[u * 3 + 1]; z += Q[u * 3 + 2]; } upd.push([v, x / ns.size, y / ns.size, z / ns.size]); }
-        for (const [v, x, y, z] of upd) { Q[v * 3] = x; Q[v * 3 + 1] = y; Q[v * 3 + 2] = z; }
-        continue;
-      }
-      for (const [v, b] of topV) if (bad.has(v)) { const ex = Q[v * 3] - Q[b * 3], ey = Q[v * 3 + 1] - Q[b * 3 + 1], ez = Q[v * 3 + 2] - Q[b * 3 + 2], L = Math.hypot(ex, ey, ez) || 1, keep = Math.min(L, sepK), bx = Q[b * 3] + ex / L * keep, by = Q[b * 3 + 1] + ey / L * keep, bz = Q[b * 3 + 2] + ez / L * keep; Q[v * 3] = bx + (Q[v * 3] - bx) * fac; Q[v * 3 + 1] = by + (Q[v * 3 + 1] - by) * fac; Q[v * 3 + 2] = bz + (Q[v * 3 + 2] - bz) * fac; }
-    }
     const solid = solidify(mesh, dir, 0.35 * k);
     out.push({ mesh: solid, dir, n: out.length + 1, florets: [...byK.values()].filter(x => x === m).length });
   }
@@ -2087,7 +2621,7 @@ if (typeof module !== 'undefined') module.exports = WRAP;
 {
 const $ = s => document.querySelector(s);
 const D = FC.DEFAULTS;
-const fruitReset = () => ({ stemH: 0, calyx: 0 }), irrDefaults = () => ({});
+const fruitReset = () => ({ stemH: 0, calyx: 0, eng: 0, rosette: false, fringeMm: 0, leafBase: 0, ruffleReach: 0 }), irrDefaults = () => ({});
 const LEAF_FOR = { green: 'cabbage', red: 'red', savoy: 'savoy', pointed: 'cabbage', drumhead: 'cabbage', napa: 'napa', bokchoy: 'bokchoy', brussels: 'brussels', kale: 'ornamental', cauliflower: 'cauliflower', romanesco: 'cauliflower', broccoli: 'cauliflower' };
 const OPEN_DEF = { openLeaves: 0, openAngle: 0.25, openLen: 1, openSeed: 1, openClear: 4 };
 function headParams(k) { return { ...D, ...VAR.params(k), stemH: 0, calyx: 0, stemSep: false }; }
@@ -2100,14 +2634,14 @@ const SL = {
   size: [['height', 'Height', 30, 300, 1, v => v + ' mm'], ['width', 'Width', 30, 300, 1, v => v + ' mm'], ['depthRatio', 'Depth / width', .6, 1.2, .01, pct]],
   sil: [['domeStart', 'Shoulder height', .2, .95, .01, v => pct(v)], ['crown', 'Crown', 1.3, 6, .05, v => v < 1.8 ? 'pointed' : v < 3 ? 'round' : 'flat']],
   leaves: [['leaves', 'Visible leaves', 0, 20, 1, v => v || 'none'], ['leafStep', 'Leaf overlap step', 0, 4, .05, v => v + ' mm'], ['leafSpan', 'Leaf width', .4, 1.6, .01, pct],
-    ['leafReach', 'Reach (outer leaf)', .2, 1.1, .01, v => pct(v) + ' up'], ['leafReachIn', 'Reach (inner leaves)', .3, 1.2, .01, v => '×' + v.toFixed(2)], ['leafSpiral', 'Spiral lean', -60, 60, 1, v => v + '°'],
+    ['leafReach', 'Reach (outer leaf)', .2, 1.1, .01, v => pct(v) + ' up'], ['leafReachIn', 'Reach (inner leaves)', .3, 1.8, .01, v => '×' + v.toFixed(2)], ['leafSpiral', 'Spiral lean', -60, 60, 1, v => v + '°'],
     ['leafVar', 'Unevenness', 0, 1, .01, pct], ['leafPeak', 'Widest at', .25, .85, .01, pct], ['leafRound', 'Leaf tip', .2, 1.4, .01, v => v < .45 ? 'pointed' : v < .8 ? 'oval' : 'blunt'], ['bladeFrom', 'Bare stem below', 0, .6, .01, v => v ? pct(v) : 'none']],
   veins: [['ribW', 'Midrib width', 2, 60, .5, v => v + ' mm'], ['ribMm', 'Midrib height', 0, 10, .1, mm], ['ribFlat', 'Midrib section', 0, 1, .01, v => v < .3 ? 'round' : v < .7 ? 'soft' : 'flat'], ['ribTaper', 'Midrib taper', 0, 1, .01, pct], ['striae', 'Midrib grooves', 0, .3, .01, v => v ? v.toFixed(2) : 'none'],
     ['veinMm', 'Vein height', 0, 5, .05, mm], ['veinW', 'Vein width', .6, 6, .05, v => v + ' mm'], ['veinGap', 'Veins every', 5, 50, .5, v => v + ' mm'], ['veinAngle', 'Vein angle', 15, 80, 1, v => v + '°'], ['veinCurve', 'Vein curve', 0, 1.2, .01, pct],
-    ['veinBranch', 'Side veins', 0, 1, .01, pct], ['veinWiggle', 'Vein wander', 0, 1, .01, pct], ['veinLoop', 'Veins bend to the tip', 0, 1.5, .01, pct], ['veinFlank', 'Hollows beside veins', 0, 1, .01, pct], ['netMm', 'Fine vein net', 0, .6, .01, mm], ['netGap', 'Net cells', 3, 14, .1, v => v + ' mm']],
-  crinkle: [['blisterMm', 'Savoy blisters', 0, 5, .05, mm], ['blisterGap', 'Blister size', 4, 20, .1, v => v + ' mm'], ['blisterFrom', 'Blisters from', 0, .9, .01, v => pct(v) + ' up the leaf'],
-    ['ruffleMm', 'Ruffle', 0, 5, .05, mm], ['ruffleGap', 'Ruffle waves', 3, 30, .1, v => v + ' mm'], ['puckerMm', 'Puckering', 0, 2, .05, mm], ['puckerGap', 'Pucker waves', 1.5, 10, .1, v => v + ' mm'], ['wrinkleMm', 'Compression wrinkles', 0, 1.5, .05, mm], ['curlMm', 'Edge curl', 0, 5, .05, mm], ['edgeMm', 'Edge wave', 0, 5, .05, mm], ['edgeGap', 'Edge waves', 6, 60, .5, v => v + ' mm']],
-  florets: [['floretGap', 'Florets every', 10, 80, .5, v => v + ' mm'], ['floretMm', 'Floret height', 2, 30, .5, v => v + ' mm'], ['floretLevels', 'Branching', 1, 3, 1, v => ['', 'single', 'florets on florets', 'three levels'][v]], ['curdFrom', 'Curd starts at', .1, .9, .01, pct], ['beadMm', 'Bead grain', 0, 2, .05, mm], ['floretPieces', 'Cast florets separately', 0, 30, 1, v => v ? v + ' floret pieces' : 'no, one piece'], ['floretSepMm', 'Core recess under florets', 2, 15, .5, v => v + ' mm']],
+    ['veinBranch', 'Side veins', 0, 1, .01, pct], ['veinWiggle', 'Vein wander', 0, 1, .01, pct], ['veinLoop', 'Veins bend to the tip', 0, 1.5, .01, pct], ['veinFlank', 'Hollows beside veins', 0, 1, .01, pct], ['netMm', 'Fine vein net', 0, .6, .01, mm], ['netGap', 'Third veins every', 3, 24, .1, v => v + ' mm'], ['areoleGap', 'Net cells', 2, 16, .1, v => v + ' mm']],
+  crinkle: [['quiltMm', 'Blade puffs between veins', 0, 4, .05, mm], ['billowMm', 'Broad waves in the blade', 0, 10, .1, mm], ['fringeMm', 'Frayed rim', 0, 4, .05, mm], ['blisterMm', 'Savoy blisters', 0, 5, .05, mm], ['blisterGap', 'Blister size', 2, 20, .1, v => v + ' mm'], ['blisterFrom', 'Blisters from', 0, .9, .01, v => pct(v) + ' up the leaf'],
+    ['ruffleMm', 'Ruffle', 0, 9, .05, mm], ['ruffleGap', 'Ruffle waves', 3, 30, .1, v => v + ' mm'], ['puckerMm', 'Puckering', 0, 2, .05, mm], ['puckerGap', 'Pucker waves', 1.5, 10, .1, v => v + ' mm'], ['wrinkleMm', 'Compression wrinkles', 0, 1.5, .05, mm], ['curlMm', 'Edge curl', 0, 5, .05, mm], ['edgeMm', 'Edge wave', 0, 5, .05, mm], ['edgeGap', 'Edge waves', 6, 60, .5, v => v + ' mm']],
+  florets: [['floretGap', 'Florets every', 10, 80, .5, v => v + ' mm'], ['floretMm', 'Floret height', 1, 30, .5, v => v + ' mm'], ['floretLevels', 'Branching', 1, 3, 1, v => ['', 'single', 'florets on florets', 'three levels'][v]], ['curdFrom', 'Curd starts at', .1, .9, .01, pct], ['beadMm', 'Bead grain', 0, 2, .05, mm], ['floretPieces', 'Cast florets separately', 0, 30, 1, v => v ? v + ' floret pieces' : 'no, one piece'], ['floretSepMm', 'Core recess under florets', 2, 15, .5, v => v + ' mm']],
   stalk: [['stalkD', 'Stalk Ø', 8, 70, 1, v => 'Ø' + v + ' mm'], ['stalkH', 'Stalk height', 0, 40, 1, mm], ['scarMm', 'Leaf scars', 0, 2, .05, mm], ['baseRound', 'Underside', .02, .5, .01, v => v < .12 ? 'flat' : v < .3 ? 'rounded' : 'very round']],
   growth: [['irregular', 'Organic wobble', 0, .5, .01, pct], ['detail', 'Wobble scale', 1, 6, 1, v => ['', 'broad', 'soft', 'medium', 'busy', 'fine', 'finest'][v]], ['lean', 'Lean', 0, .4, .01, pct], ['leanDir', 'Lean direction', 0, 359, 1, v => v + '°'], ['twist', 'Twist', -120, 120, 1, v => v + '°'],
     ['pressMm', 'Pressed faces', 0, 15, .5, v => v ? v + ' mm flat' : 'none'], ['pressN', 'Pressed sides', 1, 4, 1, v => v], ['smoothness', 'Smoothing', 0, 1, .01, pct], ['cabSeed', 'Leaf pattern', 1, 9999, 1, v => '#' + v]],
@@ -2127,11 +2661,14 @@ const LSL = {
     ['cordate', 'Heart-shaped base', 0, 1, .01, v => v ? pct(v) : 'none'], ['petLen', 'Leaf stalk length', 0, 150, 1, mm], ['petW', 'Leaf stalk width', 4, 90, 1, v => v + ' mm'], ['lobes', 'Lobes', 0, 12, 1, v => v || 'none'], ['lobeDepth', 'Lobe depth', 0, .9, .01, pct], ['thick', 'Thickness', 1.5, 10, .1, v => v + ' mm']],
   Lveins: [['ribW', 'Midrib width', 2, 90, .5, v => v + ' mm'], ['ribMm', 'Midrib under', 0, 14, .1, mm], ['ribTop', 'Midrib on top', -2, 3, .05, v => v + ' mm'], ['ribFlat', 'Midrib section', 0, 1, .01, v => v < .3 ? 'round' : v < .7 ? 'soft' : 'flat'], ['striae', 'Midrib grooves', 0, .4, .01, v => v ? v.toFixed(2) : 'none'],
     ['veinMm', 'Vein height', 0, 5, .05, mm], ['veinW', 'Vein width', .6, 6, .05, v => v + ' mm'], ['veinGap', 'Veins every', 5, 60, .5, v => v + ' mm'], ['veinAngle', 'Vein angle', 15, 80, 1, v => v + '°'], ['veinCurve', 'Vein curve', 0, 1.2, .01, pct], ['veinBranch', 'Side veins', 0, 1, .01, pct], ['veinWiggle', 'Vein wander', 0, 1, .01, pct], ['veinTop', 'Veins on top', -1, .5, .01, v => v < 0 ? 'sunk ' + pct(-v) : v > 0 ? 'raised ' + pct(v) : 'flush']],
-  Lcrinkle: [['blisterMm', 'Savoy blisters', 0, 5, .05, mm], ['blisterGap', 'Blister size', 3, 20, .1, v => v + ' mm'], ['blisterFrom', 'Blisters from', 0, .9, .01, pct], ['blisterStretch', 'Blister stretch', 1, 3, .05, v => '×' + v.toFixed(2)],
-    ['ruffleMm', 'Ruffle', 0, 6, .05, mm], ['ruffleGap', 'Ruffle waves', 3, 40, .5, v => v + ' mm'], ['edgeMm', 'Edge wave', 0, 6, .05, mm], ['edgeGap', 'Edge waves', 5, 60, .5, v => v + ' mm'], ['lSeed', 'Pattern', 1, 999, 1, v => '#' + v]],
+  Lcrinkle: [['quiltMm', 'Blade puffs between veins', 0, 4, .05, mm], ['foldMm', 'Broad folds', 0, 20, .5, mm], ['billowMm', 'Waves in the blade', 0, 12, .1, mm], ['fringeMm', 'Frayed rim', 0, 4, .05, mm], ['blisterMm', 'Savoy blisters', 0, 5, .05, mm], ['blisterGap', 'Blister size', 3, 20, .1, v => v + ' mm'], ['blisterFrom', 'Blisters from', 0, .9, .01, pct], ['blisterStretch', 'Blister stretch', 1, 3, .05, v => '×' + v.toFixed(2)],
+    ['ruffleMm', 'Ruffle', 0, 10, .05, mm], ['ruffleGap', 'Ruffle waves', 3, 40, .5, v => v + ' mm'], ['edgeMm', 'Edge wave', 0, 6, .05, mm], ['edgeGap', 'Edge waves', 5, 60, .5, v => v + ' mm'], ['lSeed', 'Pattern', 1, 999, 1, v => '#' + v]],
   Lpose: [['cup', 'Cup', -20, 80, 1, v => v + ' mm'], ['lift', 'Tip lift', -40, 60, 1, v => v + ' mm'], ['curl', 'Tip curl', -40, 60, 1, v => v + ' mm'], ['twist', 'Twist', -40, 40, 1, v => v + '°'], ['bend', 'Sideways bend', -80, 80, 1, v => v + ' mm']],
   Lmake: [['spareLen', 'Spare / inlet length (print)', 5, 60, 1, v => v + ' mm'], ['draft', 'Steep warning under', 0, 10, .5, v => v + '°']],
 };
+// sliders that only the first engine reads (designs saved before the grown leaves), and the ones only the new one reads
+const OLD_KEYS = ['veinLoop', 'veinFlank', 'puckerMm', 'puckerGap', 'wrinkleMm', 'pressMm', 'pressN', 'floretPieces', 'floretSepMm', 'scarMm'], NEW_KEYS = ['quiltMm', 'billowMm', 'fringeMm', 'areoleGap'];
+const isGrown = () => (P.mode === 'leaf' ? P.L.eng : P.eng) === 2;
 const inputs = {};
 function mkSliders(groups, leaf) {
   for (const [g, list] of Object.entries(groups)) {
@@ -2163,6 +2700,8 @@ function syncUI() {
   for (const id in inputs) { const it = inputs[id], o = it.leaf ? P.L : P; if (o[it.k] == null) continue; it.el.value = o[it.k]; $('#o-' + id).textContent = it.fmt(+o[it.k]); }
   $('#name').value = P.mode === 'leaf' ? (P.L.name || LEAF.TYPES[P.L.leafType].label) : P.name;
   const leaf = P.mode === 'leaf';
+  for (const pre of ['', 'L-']) { const g = (pre ? P.L.eng : P.eng) === 2; OLD_KEYS.concat(pre ? ['blisterStretch'] : []).forEach(k => { const e = $('#r-' + pre + k); if (e) e.hidden = g; }); NEW_KEYS.concat(pre ? ['foldMm'] : []).forEach(k => { const e = $('#r-' + pre + k); if (e) e.hidden = !g; }); }
+  $('#oldEng').hidden = isGrown();
   setSeg('#mode', P.mode); $('#headBox').hidden = leaf; $('#leafBox').hidden = !leaf;
   document.querySelectorAll('[data-headonly]').forEach(e => e.hidden = leaf); document.querySelectorAll('[data-leafonly]').forEach(e => e.hidden = !leaf);
   const tSer = document.querySelector('.tabs button[data-tab=series]'); if (tSer) tSer.hidden = leaf;
@@ -2208,6 +2747,11 @@ $('#newOne').addEventListener('click', () => {
   afterPick();
 });
 
+$('#regrow').addEventListener('click', () => { // an older design, grown again with real leaves: variety, size and pattern number stay
+  if (P.mode === 'leaf') { const { length, width, lSeed, pose, cast, spareLen, name } = P.L; P.L = { ...LEAF.params(P.L.leafType), length, width, lSeed, pose, cast, spareLen, name }; }
+  else { const q = VAR.params(P.variety in VAR.V ? P.variety : 'green'), keep = { height: P.height, width: P.width, cabSeed: P.cabSeed }; P = { ...P, ...q, ...keep }; }
+  afterPick();
+});
 $('#noUndercut') && $('#noUndercut').addEventListener('change', e => { P.noUndercut = e.target.checked; change('noUndercut'); pushHistory(); });
 
 // history
@@ -2300,7 +2844,19 @@ function resize() { const r = $('#view').parentElement.getBoundingClientRect(); 
 function geomFrom(m, colors) {
   const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(m.positions, 3)); g.setIndex(new THREE.BufferAttribute(m.indices, 1));
   if (colors) g.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-  g.computeVertexNormals(); return g;
+  g.computeVertexNormals(); g.setAttribute('aCav', new THREE.BufferAttribute(m.pull === undefined ? cavity(m, g.attributes.normal.array) : new Float32Array(m.positions.length / 3), 1)); return g;
+}
+function cavity(m, N) { // how far each point lies below its softened surroundings
+  const P0 = m.positions, I = m.indices, n = P0.length / 3, A = Float32Array.from(P0), S = new Float32Array(n * 3), C = new Float32Array(n), W = new Uint8Array(n);
+  let L = 0, cn = 0; for (let t = 0; t + 2 < I.length; t += 300) { const a = I[t] * 3, b = I[t + 1] * 3; L += Math.hypot(P0[a] - P0[b], P0[a + 1] - P0[b + 1], P0[a + 2] - P0[b + 2]); cn++; } L /= Math.max(1, cn);
+  for (let t = 0; t < I.length; t++) if (W[I[t]] < 250) W[I[t]]++;
+  const its = Math.max(4, Math.min(12, Math.round(9 / Math.max(0.5, L))));
+  for (let k = 1; k <= its; k++) {
+    S.fill(0); for (let t = 0; t < I.length; t += 3) { const a = I[t] * 3, b = I[t + 1] * 3, c = I[t + 2] * 3; for (let q = 0; q < 3; q++) { S[a + q] += A[b + q]; S[b + q] += A[c + q]; S[c + q] += A[a + q]; } }
+    for (let i = 0; i < n; i++) if (W[i] && W[i] < 250) for (let q = 0; q < 3; q++) A[i * 3 + q] = S[i * 3 + q] / W[i];
+    if (k === 3 || k === its) for (let i = 0; i < n; i++) { const o = i * 3, d = (A[o] - P0[o]) * N[o] + (A[o + 1] - P0[o + 1]) * N[o + 1] + (A[o + 2] - P0[o + 2]) * N[o + 2]; C[i] += d * (k === 3 ? 1.1 : 0.75) / Math.max(0.6, L); }
+  }
+  for (let i = 0; i < n; i++) C[i] = Math.max(-0.35, Math.min(1, C[i])); return C;
 }
 function fitCamera(force) {
   if (P.mode === 'leaf') return leafFit(force);
@@ -2592,7 +3148,7 @@ function showFlorets() {
 function partsN(an) { const c = an && an.caps; return an.seams.N + (c ? (c.jTop < form.NR ? 1 : 0) + (c.jBot >= 0 ? 1 : 0) : 0); }
 function capNote() {
   const el = $('#capMsg'); if (!el || !an) return; const c = an.caps;
-  el.innerHTML = `<p class="note">${an.seams.N} side parts${c && c.jTop < form.NR ? ', a top cap pulled straight up' : ''}${c && c.jBot >= 0 ? ', and a base part pulled straight down' : ''}.${P.noUndercut !== false && an.released ? ' Detail was softened only where it would have caught; locked area before: ' + an.before.toFixed(2) + '%, now ' + an.lockPct.toFixed(2) + '%.' : ''}</p>`;
+  el.innerHTML = `<p class="note">${an.seams.N} side parts${c && c.jTop < form.NR ? ', a top cap pulled straight up' : ''}${c && c.jBot >= 0 ? ', and a base part pulled straight down' : ''}.${P.noUndercut !== false && an.released ? (form.G2 ? ' Hollows are filled flush only where they would have caught; locked area before: ' : ' Detail was softened only where it would have caught; locked area before: ') + an.before.toFixed(2) + '%, now ' + an.lockPct.toFixed(2) + '%.' : ''}</p>`;
 }
 document.addEventListener('DOMContentLoaded', () => {});
 
@@ -2600,7 +3156,7 @@ document.addEventListener('DOMContentLoaded', () => {});
 let pending = false, analyzeTimer = 0;
 function change(what) { if (what !== 'all' && P.variation && ['opening','spareHeight','shrink','mold','plasterWall','draft','moldMax','moldParts','seamRotation','lampGlow'].indexOf(what) < 0) { P.name = P.name + ' (edited)'; P.variation = undefined; $('#name').value = P.name; } if (what === 'shrink') syncClay(); needAnalyze = true; if (typeof grpSync === 'function') grpSync(); if (!pending) { pending = true; requestAnimationFrame(rebuild); } clearTimeout(analyzeTimer); analyzeTimer = setTimeout(runAnalysis, 260); }
 function previewRes() { return [240, 250]; }
-function settledRes() { const fr = FC.fineRes(P, 700); return fr ? [Math.max(240, fr[0]), Math.max(250, fr[1])] : previewRes(); } // once the sliders rest, show the fine peel
+function settledRes() { const fr = FC.fineRes(P, 860); return fr ? [Math.max(240, fr[0]), Math.max(250, fr[1])] : previewRes(); } // once the sliders rest, show the fine peel
 function exportResFor(p, sel) { const fr = FC.fineRes(p, ({ std: 1000, fine: 1250, ultra: 1500 })[p.exportRes] || 1000); return fr ? [Math.max(sel[0], fr[0]), Math.max(sel[1], fr[1])] : sel; }
 function rebuild() {
   pending = false; if (!renderer) return; if (groupMode) { stillDirty = true; }
@@ -2775,8 +3331,7 @@ function updateMoldPanel() {
 
 // ---------- export ----------
 let dl = null;
-const __webDl = { save: async ({ filename, data }) => { const u = URL.createObjectURL(data instanceof Blob ? data : new Blob([data])); const a = document.createElement('a'); a.href = u; a.download = filename; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 60000); } };
-(async () => { try { dl = (window.claude && window.claude.use) ? await window.claude.use('downloads') : null; } catch (e) { dl = null; } if (!dl) dl = __webDl; })();
+(async () => { try { dl = (window.claude && window.claude.use) ? await window.claude.use('downloads') : null; } catch (e) { dl = null; } if (!dl) dl = { save: async ({ filename, data }) => { const u = URL.createObjectURL(data instanceof Blob ? data : new Blob([data])); const a = document.createElement('a'); a.href = u; a.download = filename; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 60000); } }; })();
 async function packageFiles(msg, opt) {
   opt = opt || { form: $('#exForm').checked, mold: $('#exMold').checked, pics: $('#exPics').checked, json: $('#exJson').checked };
   if (P.mode === 'leaf') return leafPackage(msg, opt);
@@ -2785,7 +3340,7 @@ async function packageFiles(msg, opt) {
     const f = FC.buildForm(P, nc, nr), a = FC.analyze(f), files = {}, base = (P.name || 'brassica').replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '-').toLowerCase() || 'fructa';
     const m = FC.formMesh(f);
     if (opt.form) files[`${base}-positive.stl`] = FC.stl(m, P.name);
-    if (opt.mold) FC.moldPieces(f, a, Math.ceil(nc / a.seams.N) + 4, 1).forEach((pc, k) => files[`${base}-mold-part-${k + 1}-of-${a.seams.N}.stl`] = FC.stl(pc, 'mold part ' + (k + 1)));
+    if (opt.mold) FC.moldPieces(f, a, Math.ceil(nc / a.seams.N) + 4, 1).forEach((pc, k, all) => files[`${base}-mold-part-${k + 1}-of-${all.length}.stl`] = FC.stl(pc, 'mold part ' + (k + 1)));
     let stemX = null;
     const k = f.k, info = { design: P.name, units: 'mm', shrinkage_percent: P.shrink, fired_height_mm: P.height, print_height_with_spare_mm: +(f.H + f.spareH).toFixed(1), hole_after_firing_mm: +(f.spareR * 2 * (1 - P.shrink / 100)).toFixed(1), mold_parts: a.seams.N, locked_area_percent: +a.lockPct.toFixed(3), seam_style: P.seamMode, triangles_positive: m.indices.length / 3 };
     if (stemOn()) {
@@ -2815,7 +3370,7 @@ async function packageFiles(msg, opt) {
       outerX = (outerX || []).concat(F.map(x => x.mesh));
     }
     if (opt.json) files[`${base}-settings.json`] = fflate.strToU8(JSON.stringify({ brassica: 1, formcast: 2, params: P, summary: info }, null, 2));
-    files['README.txt'] = fflate.strToU8(`Brassica Studio export: ${P.name}${P.common ? ' (' + P.common + ')' : ''}\nClay: ${clayOf().name} (${P.finish === 'glazed' ? 'clear glaze' : 'biscuit'}), ${P.shrink}% total shrinkage\n\nAll files in millimetres, Z up. The positive is scaled up by ${P.shrink}% shrinkage, so it fires to ${P.height} mm tall.\nThe cylinder under the form is the pour spare. It becomes the Ø${info.hole_after_firing_mm} mm opening after firing.\n${P.seamMarks !== false ? 'The small raised ridges on the pour spare mark where each parting line starts: build the clay bed up to the tip of each ridge, then follow the line up the form (see the mold-lines picture).\n' : ''}${stemX ? `\nSEPARATE STEM: *-stem-positive.stl is its own piece with its own pour spare and ${stemX.a.seams.N}-part mold (*-stem-mold-part-*.stl). Fired Ø${P.stemD} × ${P.stemH} mm.\nThe fruit ends in a flat seat about Ø${info.stem.seat_diameter_on_fruit_mm} mm. Cut the stem's spare off, score both faces and join with slip at leather-hard. Pierce a small vent hole through the seat first, so air trapped in the stem can escape in the kiln.\n` : ''}Mold: ${a.seams.N} parts, ${P.seamMode === 'curved' ? 'parting lines follow the form' : 'straight vertical seams'}, ${a.lockPct < .05 ? 'no undercuts found' : a.lockPct.toFixed(2) + '% of the surface locks'}.\nMold part files are optional: printable plaster-mold shapes, or a reference for where to put your clay bed.\n${opt.pics ? 'Pictures: *-mold-lines.png (top view and two side views, parting lines in green, parts numbered), *-white-porcelain.png and *-black-stoneware.png (biscuit renders).\n' : ''}`);
+    files['README.txt'] = fflate.strToU8(`Brassica Studio export: ${P.name}${P.common ? ' (' + P.common + ')' : ''}\nClay: ${clayOf().name} (${P.finish === 'glazed' ? 'clear glaze' : 'biscuit'}), ${P.shrink}% total shrinkage\n\nAll files in millimetres, Z up. The positive is scaled up by ${P.shrink}% shrinkage, so it fires to ${P.height} mm tall.\nThe cylinder under the form is the pour spare. It becomes the Ø${info.hole_after_firing_mm} mm opening after firing.\n${P.seamMarks !== false ? 'The small raised ridges on the pour spare mark where each parting line starts: build the clay bed up to the tip of each ridge, then follow the line up the form (see the mold-lines picture).\n' : ''}${stemX ? `\nSEPARATE STEM: *-stem-positive.stl is its own piece with its own pour spare and ${stemX.a.seams.N}-part mold (*-stem-mold-part-*.stl). Fired Ø${P.stemD} × ${P.stemH} mm.\nThe fruit ends in a flat seat about Ø${info.stem.seat_diameter_on_fruit_mm} mm. Cut the stem's spare off, score both faces and join with slip at leather-hard. Pierce a small vent hole through the seat first, so air trapped in the stem can escape in the kiln.\n` : ''}Mold: ${a.seams.N} side parts${a.caps && a.caps.jTop < f.NR ? ', a top cap' : ''}${a.caps && a.caps.jBot >= 0 ? ', a base part' : ''}, ${P.seamMode === 'curved' ? 'parting lines follow the form' : 'straight vertical seams'}, ${a.lockPct < .05 ? 'no undercuts found' : a.lockPct.toFixed(2) + '% of the surface locks'}.\nMold part files are optional: printable plaster-mold shapes, or a reference for where to put your clay bed.\n${opt.pics ? 'Pictures: *-mold-lines.png (top view and two side views, parting lines in green, parts numbered), *-white-porcelain.png and *-black-stoneware.png (biscuit renders).\n' : ''}`);
     if (!Object.keys(files).length) throw { message: 'Choose at least one file.' };
     if (opt.pics) { msg.innerHTML = '<p class="note">Rendering pictures…</p>'; await new Promise(r => setTimeout(r, 20)); Object.assign(files, await exportPictures(f, a, m, base, { stem: stemX, extra: outerX })); if (stemX) Object.assign(files, await exportPictures(stemX.f, stemX.a, stemX.m, base + '-stem', { sheetOnly: true, label: P.name + ' stem' })); applyLook(); }
     return { files, base };
@@ -3192,8 +3747,8 @@ const CU = { uSpeck: { value: 0 }, uSpeckColor: { value: new THREE.Color(0) }, u
 function clayShader(mat) {
   mat.onBeforeCompile = sh => {
     Object.assign(sh.uniforms, CU);
-    sh.vertexShader = 'varying vec3 vObj;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n vObj = position;');
-    sh.fragmentShader = `varying vec3 vObj; uniform float uSpeck; uniform vec3 uSpeckColor; uniform float uMottle; uniform vec3 uDepth;
+    sh.vertexShader = 'attribute float aCav; varying float vCav; varying vec3 vObj;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n vObj = position; vCav = aCav;');
+    sh.fragmentShader = `varying float vCav; varying vec3 vObj; uniform float uSpeck; uniform vec3 uSpeckColor; uniform float uMottle; uniform vec3 uDepth;
 float h3(vec3 p){ p = fract(p*0.3183099 + .1); p *= 17.0; return fract(p.x*p.y*p.z*(p.x+p.y+p.z)); }
 float vn(vec3 x){ vec3 i = floor(x), f = fract(x); f = f*f*(3.0-2.0*f);
   return mix(mix(mix(h3(i),h3(i+vec3(1,0,0)),f.x), mix(h3(i+vec3(0,1,0)),h3(i+vec3(1,1,0)),f.x), f.y),
@@ -3201,6 +3756,7 @@ float vn(vec3 x){ vec3 i = floor(x), f = fract(x); f = f*f*(3.0-2.0*f);
 ` + sh.fragmentShader
       .replace('#include <color_fragment>', `#include <color_fragment>
   { vec3 q = vObj;
+    diffuseColor.rgb *= 1.0 - 0.62 * clamp(vCav, -0.12, 1.0);
     float m = vn(q*0.025)*0.6 + vn(q*0.08)*0.4;                        // broad mottling, tens of mm
     diffuseColor.rgb *= 1.0 + (m - 0.5) * 2.0 * uMottle;
     float sp = 0.0;                                                       // speckles: one random dot per cell, two sizes
@@ -3215,10 +3771,11 @@ float vn(vec3 x){ vec3 i = floor(x), f = fract(x); f = f*f*(3.0-2.0*f);
       sp = max(sp, step(pick, uSpeck * (k == 0 ? 0.6 : 1.0)) * (1.0 - smoothstep(r - aa, r + aa, d)));
     }
     diffuseColor.rgb = mix(diffuseColor.rgb, uSpeckColor, sp * 0.9); }`)
+      .replace('#include <aomap_fragment>', '#include <aomap_fragment>\n { float cv = 1.0 - 0.7 * clamp(vCav, 0.0, 1.0); reflectedLight.indirectDiffuse *= cv; reflectedLight.indirectSpecular *= cv * cv; }')
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
   roughnessFactor = clamp(roughnessFactor + (vn(vObj*0.12) - 0.5) * 0.12, 0.04, 1.0);`);
   };
-  mat.customProgramCacheKey = () => 'clay-v1';
+  mat.customProgramCacheKey = () => 'clay-v2';
   mat.needsUpdate = true;
   return mat;
 }
