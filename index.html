@@ -207,11 +207,12 @@ tr.pick td{color:var(--jade);font-weight:700}
         <div id="clayMsg"></div>
         <p class="note">Shrinkage values are typical figures, not your clay's. <span class="guess">Check your supplier's data sheet or a test bar</span>. The print is scaled up so the fired piece comes out at the size you set.</p>
         <div data-headonly>
-        <h3>Bottom opening &amp; pour spare</h3>
-        <p class="note">The pour spare is the cylinder under the form. You pour slip through it and it leaves a hole in the base. Keep it small for a closed object, or size it for a lamp fitting.</p>
-        <div class="seg" id="fitting"><button data-v="closed">Closed object</button><button data-v="42">E27 lamp</button><button data-v="31">E14</button><button data-v="custom">Custom</button></div>
-        <div id="sl-open"></div>
-        <div id="openMsg"></div>
+        <h3>Pouring tube</h3>
+        <div class="seg" id="tubeMode" role="group" aria-label="Pouring tube"><button data-v="auto">Auto</button><button data-v="custom">Custom</button><button data-v="off">Off</button></div>
+        <div id="tubeSettings" hidden>
+        <div class="seg" id="fitting"><button data-v="closed">Ø22 mm</button><button data-v="42">E27 lamp</button><button data-v="31">E14</button></div>
+        <div id="sl-open"></div></div>
+        <div id="openMsg" aria-live="polite"></div><button class="btn" id="tubePreview">Preview print</button>
         <h3>Lamp preview</h3>
         <label class="check"><input type="checkbox" id="lamp"> Light it from inside</label>
         <div id="sl-lamp"></div>
@@ -228,10 +229,10 @@ tr.pick td{color:var(--jade);font-weight:700}
         <div class="seg" id="seamMode"><button data-v="curved">Follow the form</button><button data-v="straight">Straight</button></div>
         <p class="note" id="seamNote"></p>
         <label class="check"><input type="checkbox" id="adapt"> Fill undercuts (adds clay only where a part would lock)</label>
-        <label class="check"><input type="checkbox" id="seamMarks"> Guide ridges on the pour spare</label>
-        <p class="note">A small raised ridge on the spare under the sculpture marks where each parting line starts. Build your clay bed up to the tip of each ridge. The ridges lean toward their own mold part, so they never lock, and the spare is cut off the cast, so the sculpture itself is untouched.</p>
+        <div id="tubeGuides"><label class="check"><input type="checkbox" id="seamMarks"> Guide ridges on the pour spare</label>
+        <p class="note">A small raised ridge on the spare under the sculpture marks where each parting line starts. Build your clay bed up to the tip of each ridge. The ridges lean toward their own mold part, so they never lock, and the spare is cut off the cast, so the sculpture itself is untouched.</p></div>
         <div id="adaptMsg"></div>
-        <label class="check"><input type="checkbox" id="noUndercut" checked> No undercuts: soften any detail that would catch (guaranteed release)</label>
+        <label class="check"><input type="checkbox" id="noUndercut" checked> Soften details that could catch during release</label>
         <div id="capMsg"></div>
         <h3>Undercut by number of parts</h3>
         <div style="overflow-x:auto"><table id="ptable"><thead><tr><th>Parts</th><th>Locked, straight seams</th><th style="width:40%"></th></tr></thead><tbody></tbody></table></div>
@@ -285,13 +286,13 @@ tr.pick td{color:var(--jade);font-weight:700}
         <h3>Export for printing</h3>
         <div class="seg" id="res"><button data-v="std">Standard</button><button data-v="fine">Fine</button><button data-v="ultra">Ultra</button></div>
         <p class="note" id="resNote"></p>
-        <label class="check"><input type="checkbox" id="exForm" checked> Positive form with pour spare (STL)</label>
+        <label class="check"><input type="checkbox" id="exForm" checked> Positive form (STL)</label>
         <label class="check"><input type="checkbox" id="exMold"> Plaster mold parts (one STL each)</label>
         <label class="check"><input type="checkbox" id="exPics" checked> Pictures: mold-line sheet (top + 2 sides) and renders in white porcelain and black stoneware</label>
         <label class="check"><input type="checkbox" id="exJson" checked> Settings file, to reopen this design</label>
         <button class="btn primary" id="export" style="width:100%;padding:10px;margin-top:6px">Download .zip</button>
         <div id="exMsg"></div>
-        <p class="note">Sizes are in millimetres, already scaled up for shrinkage. Z is up and the pour spare points down, so the form prints standing on its spare.</p>
+        <p class="note">Sizes are in millimetres, already scaled up for shrinkage. Z is up. For whole heads the positive and plaster parts follow the pouring tube settings in Base.</p>
         <h3>Library <small>saved in this browser</small></h3>
         <div class="btns"><button class="btn" id="save">Save current design</button><label class="btn" for="importFile">Open settings file</label><input type="file" id="importFile" accept=".json,application/json" hidden></div>
         <div class="lib" id="lib" style="margin-top:8px"></div>
@@ -853,7 +854,7 @@ function fruitShape(p) {
 function stemParams(p) {
   const q = Object.assign({}, p, { _stem: true, height: Math.max(5, p.stemH), width: Math.max(4, p.stemD), depthRatio: clamp(p.stemOval || 1, 0.4, 1), lean: 0, twist: 0, irregular: clamp(p.stemGnarl || 0, 0, 0.8), detail: 3, seed: (p.seed || 1) + 17, bumps: 0, lobes: 0, strata: 0, sides: 0, facet: 0, push: 0,
     face: 0, asym: 0, bandBase: 'asis', bandMid: 'asis', bandTop: 'asis', calyx: 0, ribs: 0, fingers: 0, scaleGap: 0, wartGap: 0, grooveMm: 0, poreMm: 0, seedPit: 0, netMm: 0, russet: 0, seamMm: 0,
-    opening: Math.max(6, p.stemD * 0.55), spareHeight: Math.min(p.spareHeight || 30, 15), moldMode: 'auto', moldMax: Math.min(6, p.moldMax || 6) });
+    opening: Math.min(p.opening, Math.max(6, p.stemD * 0.55)), spareHeight: Math.min(p.spareHeight || 30, 15), moldMode: 'auto', moldMax: Math.min(6, p.moldMax || 6) });
   q.name = (p.name || 'Fructa') + ' stem';
   return q;
 }
@@ -861,6 +862,7 @@ const fruitOn = p => p.ribs > 0 && p.ribMm > 0 || p.fingers > 0 && p.fingerDepth
 const fineOn = p => !p._stem && (cabOn(p) || p.poreMm > 0 || p.seedPit > 0 || p.seedMm > 0 && p.seedPit > 0 || p.netMm > 0 || p.russet > 0 || Math.abs(p.seamMm || 0) > 0);
 // Older saves (before skin sizes were in mm) stored skin as fractions of the fruit: convert them once.
 function migrate(p) {
+  if (p && !p.tubeMode) { p.tubeMode = 'custom'; p.tubeCustomSet = true; } // preserve fixed settings on older designs
   if (!p || p.ribMm != null || p.ribDepth == null && p.scales == null && p.warts == null && p.calyxThick == null && p.groove == null) return p;
   const R0 = (p.width || 200) / 2, FS = fruitShape(Object.assign({}, DEFAULTS, p, { stemH: 0 }));
   const area = (lo, hi) => bodyArea(FS, p, lo, hi) * R0 * R0;
@@ -1471,7 +1473,7 @@ function analyzeGrown(f) {
     rho.set(r2); zo.set(z2); releaseCaps(f); releaseSides(f, pick.N, seams.sig, pick.phi0, true, 1); S = surfaceInfo(f); cls = classify(f, S, seams);
   }
   let mz = f.pole[2]; for (let i = 0; i < f.zo.length; i++) mz = Math.max(mz, f.z[i / f.NC | 0] + f.zo[i]); f.H = mz;
-  f.marks = p.seamMarks === false ? null : seams.sig[0].slice();
+  f.marks = !f.spareH || p.seamMarks === false ? null : seams.sig[0].slice();
   return { table, seams, ...cls, before, added, released, S, caps: c };
 }
 // Builds the positive form in PRINT millimetres (fired size / (1 - shrink)).
@@ -1557,9 +1559,12 @@ function buildForm(p, NC = 160, NR = 170) {
   const form = { p, NC, NR, rho0, zo, H: topZ, FS, k, ts, rho, phi, cx, cy, z, pole: [top[0], top[1], poleZ], Wh, seat: !!FS.seat, seatR: FS.seat ? FS.seatR * Wh : 0 };
   // pour spare (reserve) = the bottom opening; becomes the E27/fitting hole after firing
   let minR = Infinity; for (let i = 0; i < NC; i++) minR = Math.min(minR, rho[i]);
-  const want = p.opening / 2 * k;
-  form.spareR = Math.min(want, minR * 0.92); form.spareClamped = want > minR * 0.92;
-  form.spareH = Math.max(8, p.spareHeight);
+  // Work in print mm. Use the actual stalk, including asymmetry, as the limiting seat.
+  const auto = p.tubeMode === 'auto', off = p.tubeMode === 'off';
+  const want = auto ? Math.min(11 * k, minR * .68, form.H * .10) : p.opening / 2 * k;
+  form.spareR = off ? 0 : Math.min(want, minR * .92);
+  form.spareClamped = !off && want > minR * .92;
+  form.spareH = off ? 0 : auto ? clamp(Math.round(form.spareR * 2), 3, p._stem ? 15 : 30) : clamp(p.spareHeight, 2, 80);
   form.baseMinR = minR;
   form.G2 = G2;
   if (!G2 && p.floret && p.floretPieces > 0 && !p._full && !p._stem) form.full = buildForm({ ...p, _full: true }, NC, NR);
@@ -1735,7 +1740,7 @@ function analyze(f) {
         S = surfaceInfo(f); cls = classify(f, S, seams);
       }
     }
-    f.marks = f.p.seamMarks === false ? null : seams.sig[0].slice();
+    f.marks = !f.spareH || f.p.seamMarks === false ? null : seams.sig[0].slice();
     return { table: plan.table, seams, ...cls, before, added, released, S: surfaceInfo(f), caps: f._caps };
   }
   if (f.rho0) { // plan the mold on the form without its fine skin (pores, seeds, net...), then put the skin back
@@ -1752,7 +1757,7 @@ function analyze(f) {
     seams = seamRows(f, S, plan.N, plan.phi0, f.p.seamMode === 'curved');
     cls = classify(f, S, seams);
   }
-  f.marks = f.p.seamMarks === false ? null : seams.sig[0].slice();
+  f.marks = !f.spareH || f.p.seamMarks === false ? null : seams.sig[0].slice();
   return { table: plan.table, seams, ...cls, before, added, S };
 }
 
@@ -1764,17 +1769,25 @@ function formMesh(f) {
   const c0 = [cx[0], cy[0]], S = f.spareH;
   const bc = add(c0[0], c0[1], -S);
   const ringA = [], ringB = [];
-  const sa = spareAngles(f);
-  for (let i = 0; i < NC; i++) { const a = sa[i], r = spareRad(f, a); ringA.push(add(c0[0] + r * Math.cos(a), c0[1] + r * Math.sin(a), -S)); }
-  for (let i = 0; i < NC; i++) { const a = sa[i], r = spareRad(f, a); ringB.push(add(c0[0] + r * Math.cos(a), c0[1] + r * Math.sin(a), 0)); }
+  if (S > 0) {
+    const sa = spareAngles(f);
+    for (const a of sa) {
+      const r = spareRad(f, a), x = c0[0] + r * Math.cos(a), y = c0[1] + r * Math.sin(a);
+      ringA.push(add(x, y, -S)); ringB.push(add(x, y, 0));
+    }
+  }
   const vStart = P.length / 3;
   const zo = f.zo;
   for (let j = 0; j < NR; j++) for (let i = 0; i < NC; i++) { const id = j * NC + i; add(cx[j] + rho[id] * Math.cos(phi[id]), cy[j] + rho[id] * Math.sin(phi[id]), z[j] + (zo ? zo[id] : 0)); }
   const pole = add(...f.pole);
   const quad = (a, b, c, d) => { I.push(a, b, c, a, c, d); };
-  for (let i = 0; i < NC; i++) { const n = (i + 1) % NC; I.push(bc, ringA[n], ringA[i]); }
-  for (let i = 0; i < NC; i++) { const n = (i + 1) % NC; quad(ringA[i], ringA[n], ringB[n], ringB[i]); }
-  for (let i = 0; i < NC; i++) { const n = (i + 1) % NC; quad(ringB[i], ringB[n], vStart + n, vStart + i); } // flat base annulus (faces down)
+  for (let i = 0; i < NC; i++) {
+    const n = (i + 1) % NC;
+    if (!S) { I.push(bc, vStart + n, vStart + i); continue; }
+    I.push(bc, ringA[n], ringA[i]);
+    quad(ringA[i], ringA[n], ringB[n], ringB[i]);
+    quad(ringB[i], ringB[n], vStart + n, vStart + i);
+  }
   for (let j = 0; j < NR - 1; j++) for (let i = 0; i < NC; i++) { const n = (i + 1) % NC, a = vStart + j * NC; quad(a + i, a + n, a + NC + n, a + NC + i); }
   const lt = vStart + (NR - 1) * NC;
   for (let i = 0; i < NC; i++) I.push(lt + i, lt + (i + 1) % NC, pole);
@@ -1784,7 +1797,7 @@ function formMesh(f) {
 // The ridge tip sits exactly on the seam and each flank leans toward its own mold part, so it adds draft, never an undercut.
 // It lives only on the spare, which is cut off the cast, so the sculpture's surface is untouched.
 function markGeom(f) {
-  const h = Math.max(0, Math.min(1.6, (f.baseMinR - f.spareR) * 0.6)), hw = 2.2;
+  const h = Math.max(0, Math.min(1.6, f.spareR * .18, (f.baseMinR - f.spareR) * 0.6)), hw = 2.2;
   return { h, half: hw / Math.max(1, f.spareR) };
 }
 function spareRad(f, a) {
@@ -1820,16 +1833,18 @@ function ringRho(f, j, a) { // interpolate polar radius of row j at angle a
 function moldInfo(f, an) {
   const wall = f.p.plasterWall;
   let R = 0; for (let j = 0; j < f.NR; j++) for (let i = 0; i < f.NC; i++) R = Math.max(R, Math.hypot(f.cx[j], f.cy[j]) + f.rho[j * f.NC + i]);
-  const Rc = R + wall, Hm = f.H + wall + f.spareH;
-  return { Rc, Hm, zBot: -f.spareH, zTop: f.H + wall };
+  const Rc = R + wall, bottom = f.spareH || wall, Hm = f.H + wall + bottom;
+  return { Rc, Hm, zBot: -bottom, zTop: f.H + wall };
 }
 // Plaster mold pieces: each is a closed solid between the form and the cottle cylinder, bounded by the seam surfaces.
 function moldPieces(f, an, A = 48, rowStep = 1) {
   const { Rc, zBot, zTop } = moldInfo(f, an), N = an.seams.N, out = [];
   const rows = []; // {z, c:[x,y], rhoAt(a), sig:[...]}
   const sig0 = an.seams.sig[0], sigN = an.seams.sig[f.NR - 1];
-  rows.push({ z: zBot, c: [f.cx[0], f.cy[0]], r: a => spareRad(f, a), sig: sig0 });
-  rows.push({ z: 0, c: [f.cx[0], f.cy[0]], r: a => spareRad(f, a), sig: sig0 });
+  const base = { c: [f.cx[0], f.cy[0]], r: a => spareRad(f, a), sig: sig0, axis: !f.spareH };
+  rows.push({ ...base, z: zBot });
+  // Inner surface ends on the base. Spread the outer wall over the solid backing.
+  rows.push({ ...base, z: zBot / 2, zi: () => 0 });
   for (let j = 0; j < f.NR; j += rowStep) rows.push({ j, z: f.z[j], zi: a => f.z[j] + ringZo(f, j, a), c: [f.cx[j], f.cy[j]], r: a => ringRho(f, j, a), sig: an.seams.sig[j] });
   if ((f.NR - 1) % rowStep) rows.push({ z: f.z[f.NR - 1], zi: a => f.z[f.NR - 1] + ringZo(f, f.NR - 1, a), c: [f.cx[f.NR - 1], f.cy[f.NR - 1]], r: a => ringRho(f, f.NR - 1, a), sig: sigN });
   rows.push({ z: f.pole[2], c: [f.pole[0], f.pole[1]], r: () => 0.05, sig: sigN });
@@ -1844,22 +1859,33 @@ function moldPieces(f, an, A = 48, rowStep = 1) {
       const a0 = k < 0 ? row.sig[0] : row.sig[k], a1 = k < 0 ? row.sig[0] + TAU : row.sig[(k + 1) % N] + (k + 1 === N ? TAU : 0); row.a0 = a0; row.a1 = a1;
       const inner = [], outer = [];
       for (let s = 0; s <= Af; s++) {
-        const a = a0 + (a1 - a0) * s / Af, ca = Math.cos(a), sa = Math.sin(a), ri = Math.max(0.05, row.r(a));
+        const a = k < 0 && s === Af ? a0 : a0 + (a1 - a0) * s / Af;
+        const ca = Math.cos(a), sa = Math.sin(a), ri = row.axis ? 0 : Math.max(0.05, row.r(a));
         inner.push([row.c[0] + ri * ca, row.c[1] + ri * sa]);
         const ce = row.c[0] * ca + row.c[1] * sa, lam = -ce + Math.sqrt(ce * ce - (row.c[0] ** 2 + row.c[1] ** 2) + Rc * Rc);
         outer.push([row.c[0] + lam * ca, row.c[1] + lam * sa]);
       }
       // loop: inner 0..A then outer A..0  (CW seen from above, so the solid is on the left)
-      for (let s = 0; s <= Af; s++) P.push(inner[s][0], inner[s][1], row.zi ? row.zi(row.a0 + (row.a1 - row.a0) * s / Af) : row.z);
+      for (let s = 0; s <= Af; s++) P.push(inner[s][0], inner[s][1], row.zi ? row.zi(k < 0 && s === Af ? row.a0 : row.a0 + (row.a1 - row.a0) * s / Af) : row.z);
       for (let s = Af; s >= 0; s--) P.push(outer[s][0], outer[s][1], row.z);
     }
     for (let r = 0; r < sub.length - 1; r++) for (let q = 0; q < L; q++) {
+      // The full-circle caps have no radial side walls.
+      if (k < 0 && (q === Af || q === L - 1)) continue;
       const n = (q + 1) % L, a = r * L + q, b = r * L + n, c = (r + 1) * L + n, d = (r + 1) * L + q;
       I.push(a, c, b, a, d, c);
     }
     const capTri = (base, flip) => { for (let s = 0; s < Af; s++) { const i0 = base + s, i1 = base + s + 1, o0 = base + L - 1 - s, o1 = base + L - 2 - s; if (flip) I.push(i0, i1, o1, i0, o1, o0); else I.push(i0, o1, i1, i0, o0, o1); } };
     capTri(0, true); capTri((sub.length - 1) * L, false);
-    out.push({ positions: new Float32Array(P), indices: new Uint32Array(I), pull: sg.pull });
+    const positions = new Float32Array(P);
+    const same = (a,b) => positions[3*a] === positions[3*b] && positions[3*a+1] === positions[3*b+1] && positions[3*a+2] === positions[3*b+2];
+    let write = 0;
+    for (let t = 0; t < I.length; t += 3) {
+      const a = I[t], b = I[t+1], c = I[t+2];
+      if (!same(a,b) && !same(b,c) && !same(c,a)) { I[write++] = a; I[write++] = b; I[write++] = c; }
+    }
+    I.length = write;
+    out.push({ positions, indices: new Uint32Array(I), pull: sg.pull });
   }
   return out;
 }
@@ -1867,9 +1893,11 @@ function seamLines(f, an) { // polylines of the parting lines on the form surfac
   const lines = [];
   for (let k = 0; k < an.seams.N; k++) {
     const pts = [];
-    const s0 = an.seams.sig[0][k], r0 = spareRad(f, s0);
-    pts.push([f.cx[0] + r0 * Math.cos(s0), f.cy[0] + r0 * Math.sin(s0), -f.spareH]);
-    pts.push([f.cx[0] + r0 * Math.cos(s0), f.cy[0] + r0 * Math.sin(s0), 0]);
+    if (f.spareH) {
+      const s0 = an.seams.sig[0][k], r0 = spareRad(f, s0);
+      const x = f.cx[0] + r0 * Math.cos(s0), y = f.cy[0] + r0 * Math.sin(s0);
+      pts.push([x, y, -f.spareH], [x, y, 0]);
+    }
     for (let j = 0; j < f.NR; j++) { const a = an.seams.sig[j][k], r = ringRho(f, j, a); pts.push([f.cx[j] + r * Math.cos(a), f.cy[j] + r * Math.sin(a), f.z[j] + ringZo(f, j, a)]); }
     pts.push(f.pole); lines.push(pts);
   }
@@ -2625,7 +2653,7 @@ const fruitReset = () => ({ stemH: 0, calyx: 0, eng: 0, rosette: false, fringeMm
 const LEAF_FOR = { green: 'cabbage', red: 'red', savoy: 'savoy', pointed: 'cabbage', drumhead: 'cabbage', napa: 'napa', bokchoy: 'bokchoy', brussels: 'brussels', kale: 'ornamental', cauliflower: 'cauliflower', romanesco: 'cauliflower', broccoli: 'cauliflower' };
 const OPEN_DEF = { openLeaves: 0, openAngle: 0.25, openLen: 1, openSeed: 1, openClear: 4 };
 function headParams(k) { return { ...D, ...VAR.params(k), stemH: 0, calyx: 0, stemSep: false }; }
-let P = { ...headParams('savoy'), ...OPEN_DEF, printPrice: 0.12, printDensity: 1.15, printShell: 2, noUndercut: true, mode: 'head', L: LEAF.params('savoy'), exportRes: 'std', lampGlow: .6 };
+let P = { ...headParams('savoy'), tubeMode: 'auto', ...OPEN_DEF, printPrice: 0.12, printDensity: 1.15, printShell: 2, noUndercut: true, mode: 'head', L: LEAF.params('savoy'), exportRes: 'std', lampGlow: .6 };
 let view = 'porcelain', lampOn = false;
 const pct = v => Math.round(v * 100) + '%', mm = v => v ? v + ' mm' : 'none';
 
@@ -2651,7 +2679,7 @@ const SL = {
   damage: [['holes', 'Insect holes', 0, 1, .01, v => v ? pct(v) : 'none'], ['holeMm', 'Hole size', 2, 20, .5, v => '≈' + v + ' mm'], ['tears', 'Torn edges', 0, 1, .01, v => v ? pct(v) : 'none'], ['tearMm', 'Tear depth', 4, 40, 1, v => v + ' mm']],
   print: [['printPrice', 'Price', 0.01, 1, .01, v => '¥' + v.toFixed(2) + ' per gram'], ['printDensity', 'Material density', .9, 1.6, .01, v => v.toFixed(2) + ' g/cm³'], ['printShell', 'Hollow shell', 0, 5, .5, v => v ? v + ' mm' : 'solid']],
   clay: [['shrink', 'Total shrinkage', 5, 25, .5, v => v + '%']],
-  open: [['opening', 'Hole after firing', 12, 120, 1, v => 'Ø' + v + ' mm'], ['spareHeight', 'Spare height (print)', 10, 80, 1, v => v + ' mm']],
+  open: [['opening', 'Diameter · fired', 2, 120, 1, v => 'Ø' + v + ' mm'], ['spareHeight', 'Length · print', 2, 80, 1, v => v + ' mm']],
   lamp: [['lampGlow', 'Glow', 0, 1, .01, pct]],
   mold: [['moldMax', 'Most parts allowed', 2, 8, 1, v => v], ['moldParts', 'Parts', 2, 8, 1, v => v], ['seamRotation', 'Seam rotation', 0, 359, 1, v => v + '°'], ['draft', 'Min draft angle', 0, 8, .5, v => v + '°']],
   mold2: [['plasterWall', 'Plaster wall', 15, 80, 1, v => v + ' mm']],
@@ -2676,7 +2704,7 @@ function mkSliders(groups, leaf) {
     host.innerHTML = list.map(([k, lab, mn, mx, st]) => { const id = (leaf ? 'L-' : '') + k; return `<div class="row" id="r-${id}"><label for="s-${id}">${lab}</label><input type="range" id="s-${id}" min="${mn}" max="${mx}" step="${st}"><output id="o-${id}"></output></div>`; }).join('');
     for (const [k, , , , , fmt] of list) {
       const id = (leaf ? 'L-' : '') + k, el = $('#s-' + id); inputs[id] = { el, fmt, k, leaf };
-      el.addEventListener('input', () => { const o = leaf ? P.L : P; o[k] = +el.value; $('#o-' + id).textContent = fmt(o[k]); if (k === 'opening') P.fitting = 'custom'; change(leaf ? 'leaf' : k); });
+      el.addEventListener('input', () => { const o = leaf ? P.L : P; o[k] = +el.value; $('#o-' + id).textContent = fmt(o[k]); if (k === 'opening') { P.fitting = 'custom'; setSeg('#fitting', P.fitting); } change(leaf ? 'leaf' : k); });
       el.addEventListener('change', () => pushHistory());
     }
   }
@@ -2686,7 +2714,7 @@ $('#varieties').innerHTML = VAR.GROUPS.map(g => `<div class="grp">${g}</div><div
 document.querySelectorAll('#varieties .chip').forEach(c => c.addEventListener('click', () => setVariety(c.dataset.v)));
 $('#leafTypes').innerHTML = Object.entries(LEAF.TYPES).map(([k, t]) => `<button class="chip" data-v="${k}">${t.label}</button>`).join('');
 document.querySelectorAll('#leafTypes .chip').forEach(c => c.addEventListener('click', () => { const keep = { pose: P.L.pose, cast: P.L.cast, spareLen: P.L.spareLen, draft: P.L.draft }; P.L = { ...LEAF.params(c.dataset.v), ...keep, lSeed: P.L.lSeed }; afterPick(); }));
-const MAKE_KEYS = ['noUndercut', 'printPrice', 'printDensity', 'printShell', 'clay', 'finish', 'shrink', 'opening', 'fitting', 'spareHeight', 'moldMode', 'moldParts', 'moldMax', 'seamMode', 'seamRotation', 'draft', 'plasterWall', 'adapt', 'seamMarks', 'clayColor', 'clayGlow', 'exportRes', 'lampGlow'];
+const MAKE_KEYS = ['noUndercut', 'printPrice', 'printDensity', 'printShell', 'clay', 'finish', 'shrink', 'tubeMode', 'tubeCustomSet', 'opening', 'fitting', 'spareHeight', 'moldMode', 'moldParts', 'moldMax', 'seamMode', 'seamRotation', 'draft', 'plasterWall', 'adapt', 'seamMarks', 'clayColor', 'clayGlow', 'exportRes', 'lampGlow'];
 function setVariety(k) {
   const keep = Object.fromEntries(MAKE_KEYS.map(x => [x, P[x]]));
   P = { ...headParams(k), ...keep, mode: P.mode, L: P.L, wrapLift: P.wrapLift, wrapThick: P.wrapThick, wrapSeed: P.wrapSeed, openLeaves: P.openLeaves, openAngle: P.openAngle, openLen: P.openLen, openSeed: P.openSeed, openClear: P.openClear };
@@ -2711,6 +2739,9 @@ function syncUI() {
   $('#sl-wrap').querySelectorAll('.row').forEach((r, i) => { if (i) r.classList.toggle('irr-off', !P.wrapN); });
   $('#sl-open2').querySelectorAll('.row').forEach((r, i) => { if (i) r.classList.toggle('irr-off', !P.openLeaves); });
   setSeg('#moldMode', P.moldMode); setSeg('#seamMode', P.seamMode); setSeg('#res', P.exportRes);
+  setSeg('#tubeMode', P.tubeMode || 'custom');
+  $('#tubeSettings').hidden = !!P.tubeMode && P.tubeMode !== 'custom';
+  $('#tubeGuides').hidden = leaf || P.tubeMode === 'off';
   setSeg('#fitting', P.fitting || (P.opening === 42 ? '42' : 'custom'));
   $('#adapt').checked = !!P.adapt; $('#seamMarks').checked = P.seamMarks !== false;
   $('#r-moldParts').hidden = P.moldMode !== 'fixed'; $('#r-seamRotation').hidden = P.moldMode !== 'fixed'; $('#r-moldMax').hidden = P.moldMode === 'fixed';
@@ -2729,6 +2760,16 @@ seg('#Lcast', v => { P.L.cast = v; change('leaf'); });
 seg('#moldMode', v => { P.moldMode = v; change('mold'); });
 seg('#seamMode', v => { P.seamMode = v; change('mold'); });
 seg('#res', v => { P.exportRes = v; });
+seg('#tubeMode', v => {
+  if (v === 'custom' && !P.tubeCustomSet && P.tubeMode === 'auto' && form?.spareH) {
+    P.opening = Math.max(2, Math.round(2 * form.spareR / form.k));
+    P.spareHeight = form.spareH;
+    P.fitting = 'custom';
+  }
+  if (v === 'custom' || P.tubeMode === 'custom') P.tubeCustomSet = true;
+  P.tubeMode = v;
+  change('tubeMode');
+});
 seg('#fitting', v => { P.fitting = v; if (v === 'closed') { P.opening = 22; change('opening'); } else if (v !== 'custom') { P.opening = +v; change('opening'); } });
 $('#adapt').addEventListener('change', e => { P.adapt = e.target.checked; change('mold'); pushHistory(); });
 $('#seamMarks').addEventListener('change', e => { P.seamMarks = e.target.checked; change('mold'); pushHistory(); });
@@ -3154,7 +3195,7 @@ document.addEventListener('DOMContentLoaded', () => {});
 
 // ---------- update pipeline ----------
 let pending = false, analyzeTimer = 0;
-function change(what) { if (what !== 'all' && P.variation && ['opening','spareHeight','shrink','mold','plasterWall','draft','moldMax','moldParts','seamRotation','lampGlow'].indexOf(what) < 0) { P.name = P.name + ' (edited)'; P.variation = undefined; $('#name').value = P.name; } if (what === 'shrink') syncClay(); needAnalyze = true; if (typeof grpSync === 'function') grpSync(); if (!pending) { pending = true; requestAnimationFrame(rebuild); } clearTimeout(analyzeTimer); analyzeTimer = setTimeout(runAnalysis, 260); }
+function change(what) { if (what !== 'all' && P.variation && ['tubeMode','opening','spareHeight','shrink','mold','plasterWall','draft','moldMax','moldParts','seamRotation','lampGlow'].indexOf(what) < 0) { P.name = P.name + ' (edited)'; P.variation = undefined; $('#name').value = P.name; } if (what === 'shrink') syncClay(); needAnalyze = true; if (typeof grpSync === 'function') grpSync(); if (!pending) { pending = true; requestAnimationFrame(rebuild); } clearTimeout(analyzeTimer); analyzeTimer = setTimeout(runAnalysis, 260); }
 function previewRes() { return [240, 250]; }
 function settledRes() { const fr = FC.fineRes(P, 860); return fr ? [Math.max(240, fr[0]), Math.max(250, fr[1])] : previewRes(); } // once the sliders rest, show the fine peel
 function exportResFor(p, sel) { const fr = FC.fineRes(p, ({ std: 1000, fine: 1250, ultra: 1500 })[p.exportRes] || 1000); return fr ? [Math.max(sel[0], fr[0]), Math.max(sel[1], fr[1])] : sel; }
@@ -3292,7 +3333,8 @@ function applyLook() {
       <div style="margin-top:5px"><i style="background:#9fcdb7"></i>Releases <i style="background:#ecb84d"></i>Under ${P.draft}° draft <i style="background:#db4029"></i>Locks (undercut) <i style="background:#2f9d80"></i>Parting line</div>`;
   } else L.hidden = true;
 }
-function setView(v) { view = v; setSeg('#modes', v); if (P.mode !== 'leaf' && v === 'mold' && an && !needAnalyze && !moldGroup) buildMold(an); if (v === 'mold') buildStemMold(); applyLook(); fitCamera(true); }
+$('#tubePreview').onclick = () => setView(view === 'undercut' ? 'porcelain' : 'undercut');
+function setView(v) { $('#tubePreview').textContent = v === 'undercut' ? 'Back to porcelain' : 'Preview print'; view = v; setSeg('#modes', v); if (P.mode !== 'leaf' && v === 'mold' && an && !needAnalyze && !moldGroup) buildMold(an); if (v === 'mold') buildStemMold(); applyLook(); fitCamera(true); }
 document.querySelectorAll('#modes button').forEach(b => b.addEventListener('click', () => setView(b.dataset.v)));
 
 function updateDims() {
@@ -3302,16 +3344,19 @@ function updateDims() {
   let R = 0, xs = [1e9, -1e9], ys = [1e9, -1e9];
   for (let j = 0; j < form.NR; j++) for (let i = 0; i < form.NC; i++) { const id = j * form.NC + i, x = form.cx[j] + form.rho[id] * Math.cos(form.phi[id]), y = form.cy[j] + form.rho[id] * Math.sin(form.phi[id]); xs[0] = Math.min(xs[0], x); xs[1] = Math.max(xs[1], x); ys[0] = Math.min(ys[0], y); ys[1] = Math.max(ys[1], y); }
   const px = xs[1] - xs[0], py = ys[1] - ys[0];
-  $('#dims').innerHTML = `Fired <b>${Math.round(px / k)} × ${Math.round(py / k)} × ${Math.round(form.H / k)} mm</b><br>Print ${Math.round(px)} × ${Math.round(py)} × ${Math.round(ph)} mm incl. spare<br>${an ? partsN(an) + '-part mold · ' + (an.lockPct < .05 ? 'no undercuts' : an.lockPct.toFixed(2) + '% locks') : 'planning mold…'}${stemForm ? `<br>Separate stem Ø${P.stemD} × ${P.stemH} mm` + (stemAn ? ` · ${stemAn.seams.N}-part mold` + (stemAn.lockPct < .05 ? '' : ` · ${stemAn.lockPct.toFixed(2)}% locks`) : '') : ''}<br><span id=costLine></span>`;
+  $('#dims').innerHTML = `Fired <b>${Math.round(px / k)} × ${Math.round(py / k)} × ${Math.round(form.H / k)} mm</b><br>Print ${Math.round(px)} × ${Math.round(py)} × ${Math.round(ph)} mm${form.spareH ? ' incl. tube' : ' · closed base'}<br>${an ? partsN(an) + '-part mold · ' + (an.lockPct < .05 ? 'no undercuts' : an.lockPct.toFixed(2) + '% locks') : 'planning mold…'}${stemForm ? `<br>Separate stem Ø${P.stemD} × ${P.stemH} mm` + (stemAn ? ` · ${stemAn.seams.N}-part mold` + (stemAn.lockPct < .05 ? '' : ` · ${stemAn.lockPct.toFixed(2)}% locks`) : '') : ''}<br><span id=costLine></span>`;
 }
 function updateOpening() {
   if (P.mode === 'leaf') return leafOpening();
-  const fired = form.spareR * 2 * (1 - P.shrink / 100), msgs = [];
-  if (form.spareClamped) msgs.push(`<div class="warn">The base is too narrow for a Ø${P.opening} mm hole. It is limited to Ø${Math.floor(fired)} mm. Widen the base in the silhouette, or lower the hole size.</div>`);
-  if (P.fitting === '42' && fired < 40) msgs.push(`<div class="warn">Ø${Math.floor(fired)} mm after firing is smaller than a standard E27 lampholder body (about Ø40 mm).</div>`);
-  else if (form.spareR * 2 < 18) msgs.push(`<div class="warn">A printed pour hole of Ø${(form.spareR * 2).toFixed(1)} mm is narrow for pouring and draining slip. About Ø25 mm printed is easier.</div>`);
-  else msgs.push(`<div class="ok">Hole after firing Ø${fired.toFixed(1)} mm. Printed Ø${(form.spareR * 2).toFixed(1)} mm.</div>`);
-  msgs.push(P.fitting === 'closed' ? `<p class="note">Closed object: the hole only serves to pour and drain the slip, and lets air out in the kiln. You can make it bigger later for a lamp.</p>` : `<p class="note">E27 holders are about Ø40 mm, so 42 mm leaves a little play. <span class="guess">Check against your fitting</span></p>`);
+  if (!form.spareH) {
+    $('#openMsg').innerHTML = '<p class="note">Closed base. The mold maker must add an inlet separately for slip casting.</p>';
+    return;
+  }
+  const printD = form.spareR * 2, fired = printD / form.k;
+  const msgs = [`<p class="note">Print · Ø${printD.toFixed(1)} × ${form.spareH} mm · opening Ø${fired.toFixed(1)} mm fired.</p>`];
+  if (form.spareClamped) msgs.push(`<div class="warn">Diameter limited to fit this base. The requested Ø${P.opening} mm would be too wide.</div>`);
+  if (P.tubeMode !== 'auto' && ['42','31'].includes(P.fitting) && fired + .1 < +P.fitting) msgs.push('<div class="warn">Check the actual lamp fitting before making the mold.</div>');
+  if (printD < 18) msgs.push('<p class="note">Narrow inlet. Test filling and draining with the intended slip.</p>');
   $('#openMsg').innerHTML = msgs.join('');
 }
 function updateMoldPanel() {
@@ -3323,7 +3368,7 @@ function updateMoldPanel() {
   $('#plaster').innerHTML = `<span>Cottle (inside)</span><span>Ø${Math.round(mi.Rc * 2)} × ${Math.round(mi.Hm)} mm</span><span>Plaster</span><span>${(slurry * .926).toFixed(1)} kg</span><span>Water</span><span>${(slurry * .648).toFixed(1)} L</span><span>Slip to fill</span><span>${fv.toFixed(2)} L</span>`;
   if (stemForm && stemAn) {
     const si = FC.moldInfo(stemForm, stemAn), cyl2 = Math.PI * si.Rc ** 2 * si.Hm / 1e6, fv2 = FC.volume(FC.formMesh(stemForm)) / 1e6, sl2 = (cyl2 - fv2) * 1.1;
-    $('#stemMoldBox').innerHTML = `<h3>Stem mold <small>separate piece</small></h3><div class="kv"><span>Parts</span><span>${stemAn.seams.N}${stemAn.lockPct < .05 ? ', no undercuts' : ', ' + stemAn.lockPct.toFixed(2) + '% locks'}</span><span>Pour hole (print)</span><span>Ø${(stemForm.spareR * 2).toFixed(1)} mm</span><span>Cottle (inside)</span><span>Ø${Math.round(si.Rc * 2)} × ${Math.round(si.Hm)} mm</span><span>Plaster</span><span>${(sl2 * .926).toFixed(2)} kg</span><span>Water</span><span>${(sl2 * .648).toFixed(2)} L</span></div><p class="note">The stem uses the same plaster wall, draft and fill settings. Narrow stems usually cast solid: let the slip fill them, then drain.</p>`;
+    $('#stemMoldBox').innerHTML = `<h3>Stem mold <small>separate piece</small></h3><div class="kv"><span>Parts</span><span>${stemAn.seams.N}${stemAn.lockPct < .05 ? ', no undercuts' : ', ' + stemAn.lockPct.toFixed(2) + '% locks'}</span><span>Pouring tube</span><span>${stemForm.spareH ? 'Ø' + (stemForm.spareR * 2).toFixed(1) + ' mm' : 'Off'}</span><span>Cottle (inside)</span><span>Ø${Math.round(si.Rc * 2)} × ${Math.round(si.Hm)} mm</span><span>Plaster</span><span>${(sl2 * .926).toFixed(2)} kg</span><span>Water</span><span>${(sl2 * .648).toFixed(2)} L</span></div><p class="note">The stem uses the same plaster wall, draft and fill settings. Narrow stems usually cast solid: let the slip fill them, then drain.</p>`;
   } else $('#stemMoldBox').innerHTML = '';
   $('#adaptMsg').innerHTML = P.adapt ? (an.before > .05 ? `<div class="ok">Locked area ${an.before.toFixed(2)}% → ${an.lockPct.toFixed(2)}%. Up to ${an.added.toFixed(1)} mm of clay added.</div>` : `<p class="note">Nothing to fill: this form already releases.</p>`) : (an.lockPct > .05 ? `<div class="warn">${an.lockPct.toFixed(2)}% of the surface would lock with ${an.seams.N} parts. Add parts, switch seams to “Follow the form”, or fill undercuts.</div>` : '');
   applyLook();
@@ -3342,7 +3387,7 @@ async function packageFiles(msg, opt) {
     if (opt.form) files[`${base}-positive.stl`] = FC.stl(m, P.name);
     if (opt.mold) FC.moldPieces(f, a, Math.ceil(nc / a.seams.N) + 4, 1).forEach((pc, k, all) => files[`${base}-mold-part-${k + 1}-of-${all.length}.stl`] = FC.stl(pc, 'mold part ' + (k + 1)));
     let stemX = null;
-    const k = f.k, info = { design: P.name, units: 'mm', shrinkage_percent: P.shrink, fired_height_mm: P.height, print_height_with_spare_mm: +(f.H + f.spareH).toFixed(1), hole_after_firing_mm: +(f.spareR * 2 * (1 - P.shrink / 100)).toFixed(1), mold_parts: a.seams.N, locked_area_percent: +a.lockPct.toFixed(3), seam_style: P.seamMode, triangles_positive: m.indices.length / 3 };
+    const k = f.k, info = { design: P.name, units: 'mm', shrinkage_percent: P.shrink, fired_height_mm: P.height, print_height_with_spare_mm: +(f.H + f.spareH).toFixed(1), tube_length_print_mm: f.spareH, tube_diameter_print_mm: +(f.spareR * 2).toFixed(2), hole_after_firing_mm: +(f.spareR * 2 * (1 - P.shrink / 100)).toFixed(1), mold_parts: a.seams.N, locked_area_percent: +a.lockPct.toFixed(3), seam_style: P.seamMode, triangles_positive: m.indices.length / 3 };
     if (stemOn()) {
       const sf = FC.buildForm(FC.stemParams(P), Math.max(160, Math.round(nc / 2)), Math.max(100, Math.min(400, Math.round(P.stemH * 3)))), sa = FC.analyze(sf), sm = FC.formMesh(sf);
       if (opt.form) files[`${base}-stem-positive.stl`] = FC.stl(sm, P.name + ' stem');
@@ -3370,7 +3415,7 @@ async function packageFiles(msg, opt) {
       outerX = (outerX || []).concat(F.map(x => x.mesh));
     }
     if (opt.json) files[`${base}-settings.json`] = fflate.strToU8(JSON.stringify({ brassica: 1, formcast: 2, params: P, summary: info }, null, 2));
-    files['README.txt'] = fflate.strToU8(`Brassica Studio export: ${P.name}${P.common ? ' (' + P.common + ')' : ''}\nClay: ${clayOf().name} (${P.finish === 'glazed' ? 'clear glaze' : 'biscuit'}), ${P.shrink}% total shrinkage\n\nAll files in millimetres, Z up. The positive is scaled up by ${P.shrink}% shrinkage, so it fires to ${P.height} mm tall.\nThe cylinder under the form is the pour spare. It becomes the Ø${info.hole_after_firing_mm} mm opening after firing.\n${P.seamMarks !== false ? 'The small raised ridges on the pour spare mark where each parting line starts: build the clay bed up to the tip of each ridge, then follow the line up the form (see the mold-lines picture).\n' : ''}${stemX ? `\nSEPARATE STEM: *-stem-positive.stl is its own piece with its own pour spare and ${stemX.a.seams.N}-part mold (*-stem-mold-part-*.stl). Fired Ø${P.stemD} × ${P.stemH} mm.\nThe fruit ends in a flat seat about Ø${info.stem.seat_diameter_on_fruit_mm} mm. Cut the stem's spare off, score both faces and join with slip at leather-hard. Pierce a small vent hole through the seat first, so air trapped in the stem can escape in the kiln.\n` : ''}Mold: ${a.seams.N} side parts${a.caps && a.caps.jTop < f.NR ? ', a top cap' : ''}${a.caps && a.caps.jBot >= 0 ? ', a base part' : ''}, ${P.seamMode === 'curved' ? 'parting lines follow the form' : 'straight vertical seams'}, ${a.lockPct < .05 ? 'no undercuts found' : a.lockPct.toFixed(2) + '% of the surface locks'}.\nMold part files are optional: printable plaster-mold shapes, or a reference for where to put your clay bed.\n${opt.pics ? 'Pictures: *-mold-lines.png (top view and two side views, parting lines in green, parts numbered), *-white-porcelain.png and *-black-stoneware.png (biscuit renders).\n' : ''}`);
+    files['README.txt'] = fflate.strToU8(`Brassica Studio export: ${P.name}${P.common ? ' (' + P.common + ')' : ''}\nClay: ${clayOf().name} (${P.finish === 'glazed' ? 'clear glaze' : 'biscuit'}), ${P.shrink}% total shrinkage\n\nAll files in millimetres, Z up. The positive is scaled up by ${P.shrink}% shrinkage, so it fires to ${P.height} mm tall.\n${f.spareH ? `Printed tube Ø${info.tube_diameter_print_mm} × ${f.spareH} mm. Fired opening Ø${info.hole_after_firing_mm} mm. Check filling and drainage in a trial cast.\n` : 'Closed base. No pouring channel in the plaster. Arrange an inlet and vent with the mold maker before slip casting.\n'}${f.marks ? 'Guide ridges on the pouring tube show the start of each parting line.\n' : ''}${stemX ? `\nSEPARATE STEM: *-stem-positive.stl is its own piece with a ${stemX.a.seams.N}-part mold (*-stem-mold-part-*.stl). Fired Ø${P.stemD} × ${P.stemH} mm.\nThe fruit ends in a flat seat about Ø${info.stem.seat_diameter_on_fruit_mm} mm. ${f.spareH ? 'Trim the stem tube. ' : ''}Score both faces and join with slip at leather-hard. Pierce a small vent hole through the seat first, so air trapped in the stem can escape in the kiln.\n` : ''}Mold: ${a.seams.N} side parts${a.caps && a.caps.jTop < f.NR ? ', a top cap' : ''}${a.caps && a.caps.jBot >= 0 ? ', a base part' : ''}, ${P.seamMode === 'curved' ? 'parting lines follow the form' : 'straight vertical seams'}, ${a.lockPct < .05 ? 'no undercuts found' : a.lockPct.toFixed(2) + '% of the surface locks'}.\nMold part files are optional: printable plaster-mold shapes, or a reference for where to put your clay bed.\n${opt.pics ? 'Pictures: *-mold-lines.png (top view and two side views, parting lines in green, parts numbered), *-white-porcelain.png and *-black-stoneware.png (biscuit renders).\n' : ''}`);
     if (!Object.keys(files).length) throw { message: 'Choose at least one file.' };
     if (opt.pics) { msg.innerHTML = '<p class="note">Rendering pictures…</p>'; await new Promise(r => setTimeout(r, 20)); Object.assign(files, await exportPictures(f, a, m, base, { stem: stemX, extra: outerX })); if (stemX) Object.assign(files, await exportPictures(stemX.f, stemX.a, stemX.m, base + '-stem', { sheetOnly: true, label: P.name + ' stem' })); applyLook(); }
     return { files, base };
@@ -3427,7 +3472,7 @@ async function exportPictures(f, a, m, base, opt = {}) {
   const c2 = sheet.getContext('2d'); c2.fillStyle = '#fff'; c2.fillRect(0, 0, SW, SH);
   c2.fillStyle = '#1f1d1a'; c2.font = '600 40px Figtree, sans-serif'; c2.fillText((opt.label || P.name) + ' · mold parting lines', 40, 64);
   c2.font = '26px Figtree, sans-serif'; c2.fillStyle = '#6c675f';
-  c2.fillText(`${a.seams.N}-part plaster mold · ${P.seamMode === 'curved' ? 'parting lines follow the form' : 'straight seams'} · ${a.lockPct < .05 ? 'no undercuts' : a.lockPct.toFixed(2) + '% locked'} · fired ${Math.round(f.H / f.k)} mm tall, print ${Math.round(H)} mm with spare`, 40, 108);
+  c2.fillText(`${a.seams.N}-part plaster mold · ${P.seamMode === 'curved' ? 'parting lines follow the form' : 'straight seams'} · ${a.lockPct < .05 ? 'no undercuts' : a.lockPct.toFixed(2) + '% locked'} · fired ${Math.round(f.H / f.k)} mm tall, print ${Math.round(H)} mm${f.spareH ? ' with tube' : ' with closed base'}`, 40, 108);
   const titles = ['Top', 'Side A', 'Side B (turned 90°)'];
   views.forEach((v, i) => { const x = 40 + i * VW; c2.drawImage(v, x, 150); c2.strokeStyle = '#e2ddd3'; c2.lineWidth = 2; c2.strokeRect(x + 8, 150, VW - 16, VH); c2.fillStyle = '#1f1d1a'; c2.font = '600 28px Figtree, sans-serif'; c2.fillText(titles[i], x + 26, 192); });
   // part numbers on the top view, placed outside the form along each part's pull direction
@@ -3436,7 +3481,7 @@ async function exportPictures(f, a, m, base, opt = {}) {
     const r = rx * 1.1 + span * .03, x = px(Math.cos(ps) * r), y = py(Math.sin(ps) * r);
     c2.beginPath(); c2.arc(x, y, 24, 0, 7); c2.fillStyle = '#1d7a62'; c2.fill(); c2.fillStyle = '#fff'; c2.font = '600 26px Figtree, sans-serif'; c2.textAlign = 'center'; c2.textBaseline = 'middle'; c2.fillText(String(kk + 1), x, y + 1); c2.textAlign = 'left'; c2.textBaseline = 'alphabetic';
   });
-  c2.fillStyle = '#6c675f'; c2.font = '22px Figtree, sans-serif'; c2.fillText('Green lines = parting lines (clay bed position). Numbers = mold parts, pulled outward. Pour spare at the bottom.', 40, SH - 28);
+  c2.fillStyle = '#6c675f'; c2.font = '22px Figtree, sans-serif'; c2.fillText('Green lines = parting lines (clay bed position). Numbers = mold parts, pulled outward. ' + (f.spareH ? 'Tube at base.' : 'Closed base.'), 40, SH - 28);
   out[`${base}-mold-lines.png`] = await toPng(sheet);
   sc.traverse(o => { if (o.geometry && o.geometry !== geo) o.geometry.dispose(); });
   // ---- renders: white porcelain and black stoneware, biscuit ----
@@ -3581,7 +3626,7 @@ $('#serExport').addEventListener('click', async () => {
 const GK = 'brassica-group-v1';
 let GRP = (() => { try { const g = JSON.parse(localStorage.getItem(GK) || 'null'); if (g && Array.isArray(g.items)) { g.items.forEach(it => FC.migrate(it.params)); g.editing = -1; return g; } } catch (e) { } return { items: [], editing: -1, seed: 1 }; })();
 const grpSave = () => { try { localStorage.setItem(GK, JSON.stringify(GRP)); } catch (e) { } };
-const MAKING = ['clay', 'finish', 'shrink', 'opening', 'fitting', 'spareHeight', 'moldMode', 'moldParts', 'moldMax', 'seamMode', 'seamRotation', 'draft', 'plasterWall', 'adapt', 'seamMarks', 'clayColor', 'clayGlow'];
+const MAKING = ['clay', 'finish', 'shrink', 'tubeMode', 'tubeCustomSet', 'opening', 'fitting', 'spareHeight', 'moldMode', 'moldParts', 'moldMax', 'seamMode', 'seamRotation', 'draft', 'plasterWall', 'adapt', 'seamMarks', 'clayColor', 'clayGlow'];
 const grpCopy = p => { const q = JSON.parse(JSON.stringify(p)); delete q.exportRes; delete q.lampGlow; return q; };
 let stillGroup = null, groupMode = false, stillDirty = true;
 const foot = p => p.width / 2 * Math.max(1, p.depthRatio || 1) + 2; // fired footprint radius, mm
