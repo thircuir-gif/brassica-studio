@@ -567,24 +567,41 @@ function head(p, prof, A, px) {
     const fx = c + s * Math.cos(th) / h, fy = c + s * Math.sin(th) / h; if (fx < 0 || fy < 0 || fx >= N - 1 || fy >= N - 1) return 0;
     const i = fx | 0, j = fy | 0, a = fx - i, b = fy - j, q = j * N + i; return (H[q] * (1 - a) + H[q + 1] * a) * (1 - b) + (H[q + N] * (1 - a) + H[q + N + 1] * a) * b;
   };
-  return { N, h, H, A, sample, rad, ss, Rm };
+  // Integrate a leaf over one mesh cell. On the flank the angular
+  // footprint spreads across several pixels of this polar height map.
+  // Two points per direction cover that footprint without blurring the
+  // whole field, and the centre remains a point at the pole.
+  const relief = !p.leaves || p.floret || !p.veinMm ? sample : (s, th, ds, da) => {
+    const u = Math.min(s, ds / Math.sqrt(12)), v = da / Math.sqrt(12);
+    return .25 * (sample(s - u, th - v) + sample(s + u, th - v)
+                + sample(s - u, th + v) + sample(s + u, th + v));
+  };
+  return { N, h, H, A, sample, relief, rad, ss, Rm };
 }
 // lays one leaf over what is there. az: where its midrib sits; up: true = base at the stalk, tip over the crown; false = base at the crown (rosette)
 function lay(C, T, a) {
   const { N, H, RHO, TH, A, ss, rad, Rm } = C, U = Float32Array.from(H), L = T.L;
   blur(U, N, N, a.drape / C.h);
   // the leaf lies on the crown like a sheet over a ball (it can cross the pole), and is wrapped round the flank like a sheet round a post
-  const RR = new Float32Array(1025), MM = new Float32Array(1025), SN = new Float32Array(1025), CS = new Float32Array(1025), tall = C.sm > 1.35 * ss || rad(ss * 1.9) > 0.86 * Rm, sE = tall ? ss * 1.12 : C.sm;
-  for (let i = 0; i <= 1024; i++) { const s = i / 1024 * A, ps = s < sE ? Math.PI / 2 * s / sE : Math.PI / 2 * (1 + (s - sE) / (A - sE)); RR[i] = Math.max(rad(s), 0.5); MM[i] = sstep(sE * 0.45, sE * 1.1, s); SN[i] = Math.sin(ps); CS[i] = Math.cos(ps); }
+  const tall = C.sm > 1.35 * ss || rad(ss * 1.9) > 0.86 * Rm, sE = tall ? ss * 1.12 : C.sm;
   const O = T.out, soft = 1.7 * Math.max(C.h, T.res), spk = (a.spiral || 0) * D2R / L, S90 = Math.PI / 2, off = a.off || 0;
   for (let id = 0; id < H.length; id++) {
     const s = RHO[id]; if (s >= A) continue; let d = wrapPi(TH[id] - a.az); const ad = Math.abs(d);
     if (ad > S90 && s > sE * 1.05) continue;
-    const q = s / A * 1024 | 0, m = MM[q] * (ad < 0.96 ? 1 : ad > 1.5 ? 0 : 1 - sstep(0.96, 1.5, ad)), sd = Math.sin(d), cd = Math.cos(d);
-    let u = 0, sv = 0; if (m < 1) { u = Rm * Math.asin(SN[q] * sd); const an = Math.atan2(SN[q] * cd, CS[q]), aa = Math.abs(an); sv = aa < S90 ? aa / S90 * sE : sE + (aa / S90 - 1) * (A - sE); if (an < 0) sv = -sv; }
+    // Use the continuous arc coordinate. Rounding to a radial lookup row
+    // made fine veins jump sideways as they wrapped over the shoulder.
+    const m = sstep(sE * .45, sE * 1.1, s) * (1 - sstep(.96, 1.5, ad));
+    let u = 0, sv = 0;
+    if (m < 1) {
+      const ps = S90 * (s < sE ? s / sE : 1 + (s - sE) / (A - sE)), sn = Math.sin(ps);
+      u = Rm * Math.asin(sn * Math.sin(d));
+      const an = Math.atan2(sn * Math.cos(d), Math.cos(ps)), aa = Math.abs(an);
+      sv = aa < S90 ? aa / S90 * sE : sE + (aa / S90 - 1) * (A - sE);
+      if (an < 0) sv = -sv;
+    }
     sv = sv * (1 - m) + s * m; const v = a.up ? a.v0 - sv : sv + off;
     if (v < -2 || v > L + 2) continue;
-    u = (u * (1 - m) + RR[q] * d * m - spk * v * Rm * Math.sin(Math.PI * Math.min(1, v / L)) * 0.6) * (a.flip ? -1 : 1);
+    u = (u * (1 - m) + Math.max(.5, rad(s)) * d * m - spk * v * Rm * Math.sin(Math.PI * Math.min(1, v / L)) * 0.6) * (a.flip ? -1 : 1);
     if (!read(T, u, v)) continue;
     const D = O[2]; if (D <= 0) continue;
     const thin = 1 - Math.exp(-D / a.taper), k = D > 4.5 * a.liftR ? 0 : a.lift * (0.35 + 0.65 * clamp(0.5 + 0.9 * noise(u / 26, v / 26, a.salt), 0, 1)) * Math.exp(-D / a.liftR) * sstep(0.12, 0.45, v / L);
@@ -594,7 +611,7 @@ function lay(C, T, a) {
   }
 }
 function leafSpec(p, C, L, W, seed, over) {
-  return Object.assign({ res: C ? Math.max(C.h * 1.1, 0.42) : 0.6, seed, L, W, peak: p.leafPeak, round: p.leafRound, pet: p.bladeFrom || 0, petW: p.leafBase || p.ribW * 1.6, edgeMm: p.edgeMm, edgeGap: p.edgeGap, lobes: p.leafLobes || 0, lobeDepth: p.leafLobeDepth || 0, fringe: p.fringeMm || 0, areoleGap: p.areoleGap ?? (p.blisterMm > 0 ? p.blisterGap : p.netGap * 0.8),
+  return Object.assign({ res: C ? (p.floret || !p.veinMm ? Math.max(C.h * 1.1, .42) : Math.max(C.h * .85, .22)) : .6, seed, L, W, peak: p.leafPeak, round: p.leafRound, pet: p.bladeFrom || 0, petW: p.leafBase || p.ribW * 1.6, edgeMm: p.edgeMm, edgeGap: p.edgeGap, lobes: p.leafLobes || 0, lobeDepth: p.leafLobeDepth || 0, fringe: p.fringeMm || 0, areoleGap: p.areoleGap ?? (p.blisterMm > 0 ? p.blisterGap : p.netGap * 0.8),
     ribW: p.ribW, ribMm: p.ribMm, ribFlat: p.ribFlat, ribTaper: p.ribTaper, striae: p.striae, veinMm: p.veinMm, veinW: p.veinW, veinGap: p.veinGap, veinAngle: p.veinAngle, veinCurve: p.veinCurve, veinBranch: p.veinBranch, veinWiggle: p.veinWiggle, netMm: p.netMm, netGap: p.netGap,
     blisterMm: p.blisterMm, blisterGap: p.blisterGap, blisterFrom: p.blisterFrom, quiltMm: p.quiltMm, billowMm: p.billowMm, wrinkleMm: p.wrinkleMm, ruffleMm: p.ruffleMm, ruffleGap: p.ruffleGap, ruffleReach: p.ruffleReach || 0, holes: 0, holeMm: p.holeMm, tears: 0, tearMm: p.tearMm }, over || {});
 }
@@ -1397,6 +1414,10 @@ const GR = typeof GROW !== 'undefined' ? GROW : null;
 const grown = p => p.eng === 2 && !p._stem && !!GR;
 let headCache = { key: '', H: null };
 const HEAD_KEYS = ['height', 'width', 'profile', 'domeStart', 'crown', 'foot', 'sphere', 'baseRound', 'stalkD', 'stalkH', 'cabSeed', 'leaves', 'rosette', 'leafDiv', 'leafVar', 'leafReach', 'leafReachIn', 'leafSpan', 'leafSpiral', 'leafStep', 'leafPeak', 'leafRound', 'bladeFrom', 'leafBase', 'leafLobes', 'leafLobeDepth', 'fringeMm', 'edgeMm', 'edgeGap', 'curlMm', 'ribW', 'ribMm', 'ribFlat', 'ribTaper', 'striae', 'veinMm', 'veinW', 'veinGap', 'veinAngle', 'veinCurve', 'veinBranch', 'veinWiggle', 'netMm', 'netGap', 'areoleGap', 'blisterMm', 'blisterGap', 'blisterFrom', 'quiltMm', 'billowMm', 'wrinkleMm', 'ruffleMm', 'ruffleGap', 'ruffleReach', 'holes', 'holeMm', 'tears', 'tearMm', 'floret', 'floretGap', 'floretMm', 'floretLevels', 'curdFrom', 'beadMm', 'budGap'];
+function captureRes(p, cap = 640) {
+  const fr = fineRes(p, cap);
+  return fr ? [Math.max(240, fr[0]), Math.max(250, fr[1])] : [240, 250];
+}
 function growHead(p, rad, k, A, NC, res) {
   const px = res || clamp(TAU * p.width / 2 / NC * 0.9, 0.36, 1.8), key = JSON.stringify(HEAD_KEYS.map(q => p[q])) + px.toFixed(3);
   if (headCache.key === key) return headCache.H;
@@ -1435,7 +1456,7 @@ function outerSkin(f) {
     if (j0 > 0) for (let j = j0 - 1; j >= 0; j--) { const m = z[j0] - 0.02 * (j0 - j); if (z[j] + zo[j * NC + i] > m) { zo[j * NC + i] = m - z[j]; rho[j * NC + i] = Math.min(rho[j * NC + i], rho[j0 * NC + i]); } }
   }
 }
-// Where a floret stands out over the one below, the ring steps from one to the other: calm that step along the ring, or it shows as fine rays
+// A leaf edge or floret may cross a ring abruptly. Soften only these steep ledges before computing release.
 function calmLedges(f) {
   const { NC, NR, rho } = f, c = f._caps, j0 = c ? c.jBot + 1 : 0, j1 = c ? c.jTop : NR, sp = TAU * f.Wh / NC;
   for (let pass = 0; pass < 2; pass++) { const o = Float64Array.from(rho);
@@ -1458,7 +1479,7 @@ function analyzeGrown(f) {
   const p = f.p, S0 = surfaceInfo(f, true); f._caps = p.moldCaps === false ? null : findCaps(f, S0, 0.8, 0.8);
   const c = f._caps, caps = c ? (c.jTop < f.NR ? 1 : 0) + (c.jBot >= 0 ? 1 : 0) : 0, fixed = p.moldMode === 'fixed';
   const raw = surfaceInfo(f), table = [], step = Math.max(3, Math.round(f.NR / 90)), on = p.noUndercut !== false;
-  outerSkin(f); if (p.floret) calmLedges(f);
+  outerSkin(f); if (p.floret || (p.leaves > 0 && p.veinMm > 0)) calmLedges(f);
   if (!c || c.jTop >= f.NR) { const t = f.NR - 1; let m = 0; for (let i = 0; i < f.NC; i++) m = Math.max(m, f.rho[t * f.NC + i]); f.pole[2] = Math.max(f.pole[2], f.z[t] + 0.25 * m + 0.05); for (let i = 0; i < f.NC; i++) for (let j = t - 1; j > f.NR * 0.98; j--) f.rho[j * f.NC + i] = Math.max(f.rho[j * f.NC + i], f.rho[(j + 1) * f.NC + i] + 0.004); } // a pointed crown closes between the side parts
   if (on) releaseCaps(f);
   const nMax = fixed ? Math.round(p.moldParts) : Math.max(3, Math.min(5, Math.round(p.moldMax) - caps)), nMin = fixed ? nMax : 3;
@@ -1516,7 +1537,7 @@ function buildForm(p, NC = 160, NR = 170) {
       const th = i / NC * TAU; let R = rb * Math.exp(sampleField(field, th, t));
       if (rho0) rho0[j * NC + i] = Math.hypot(R * Math.cos(th), R * Math.sin(th) * p.depthRatio);
       if (FN && fw > 0) { const dv = fw * FN.fn((c[0] + R * Math.cos(th)) / k, (c[1] + R * Math.sin(th) * p.depthRatio) / k, z[j] / k, th, t / Math.max(1e-6, FS.tb), R / k); R = Math.max(0.05, R + dv * nr); zo[j * NC + i] = dv * nz; }
-      if (gr || gz) { const dv = fw * G2.sample(arcTot * (1 - j / NR), th); R = Math.max(0.05, R + dv * gr); zo[j * NC + i] = dv * gz; }
+      if (gr || gz) { const dv = fw * G2.relief(arcTot * (1 - j / NR), th, arcTot / NR, TAU / NC); R = Math.max(0.05, R + dv * gr); zo[j * NC + i] = dv * gz; }
       const x = R * Math.cos(th), y = R * Math.sin(th) * p.depthRatio;
       let a = Math.atan2(y, x); if (i === 0) a = wrapPi(a); else { while (a < last) a += TAU; }
       last = a; phi[j * NC + i] = a; rho[j * NC + i] = Math.hypot(x, y);
@@ -1986,7 +2007,7 @@ function vary(parent, opt) {
   return p;
 }
 Object.assign(DEFAULTS, FRUIT_DEFAULTS, CAB_DEFAULTS, { baseRound: 0.22, name: 'Untitled', opening: 22, fitting: 'closed', smoothness: 0.55 });
-return { sstep, vnoise, DEFAULTS, FRUIT_DEFAULTS, CAB_DEFAULTS, cabOn, cabbageSkin, cabSpacing, migrate, bodyArea, fineOn, fineSpacing, fineRes, fruitShape, stemParams, fruitOn, markGeom, TREATMENTS, irregularOn, vary, makeProfile, buildForm, analyze, formMesh, moldPieces, moldInfo, seamLines, volume, stl, checkClosed, rng, clamp };
+return { sstep, vnoise, DEFAULTS, FRUIT_DEFAULTS, CAB_DEFAULTS, cabOn, cabbageSkin, cabSpacing, migrate, bodyArea, fineOn, fineSpacing, fineRes, captureRes, fruitShape, stemParams, fruitOn, markGeom, TREATMENTS, irregularOn, vary, makeProfile, buildForm, analyze, formMesh, moldPieces, moldInfo, seamLines, volume, stl, checkClosed, rng, clamp };
 })();
 if (typeof module !== 'undefined') module.exports = FC;
 
@@ -3197,7 +3218,7 @@ document.addEventListener('DOMContentLoaded', () => {});
 let pending = false, analyzeTimer = 0;
 function change(what) { if (what !== 'all' && P.variation && ['tubeMode','opening','spareHeight','shrink','mold','plasterWall','draft','moldMax','moldParts','seamRotation','lampGlow'].indexOf(what) < 0) { P.name = P.name + ' (edited)'; P.variation = undefined; $('#name').value = P.name; } if (what === 'shrink') syncClay(); needAnalyze = true; if (typeof grpSync === 'function') grpSync(); if (!pending) { pending = true; requestAnimationFrame(rebuild); } clearTimeout(analyzeTimer); analyzeTimer = setTimeout(runAnalysis, 260); }
 function previewRes() { return [240, 250]; }
-function settledRes() { const fr = FC.fineRes(P, 860); return fr ? [Math.max(240, fr[0]), Math.max(250, fr[1])] : previewRes(); } // once the sliders rest, show the fine peel
+function settledRes() { return FC.captureRes(P, 860); }
 function exportResFor(p, sel) { const fr = FC.fineRes(p, ({ std: 1000, fine: 1250, ultra: 1500 })[p.exportRes] || 1000); return fr ? [Math.max(sel[0], fr[0]), Math.max(sel[1], fr[1])] : sel; }
 function rebuild() {
   pending = false; if (!renderer) return; if (groupMode) { stillDirty = true; }
